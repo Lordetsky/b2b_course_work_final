@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import zipfile
 
 import pandas as pd
 
@@ -36,6 +37,64 @@ def ensure_parent_dirs() -> None:
         CFG.data_raw / "marker",
     ]:
         path.mkdir(parents=True, exist_ok=True)
+
+
+def _has_processed_marker_dataset() -> bool:
+    required = [
+        CFG.marker_purchases_csv,
+        CFG.marker_interactions_csv,
+        CFG.marker_suppliers_csv,
+        CFG.marker_items_csv,
+    ]
+    return all(path.exists() and path.stat().st_size > 0 for path in required)
+
+
+def _extract_packaged_interim_data(raw_dir: Path) -> None:
+    archive_path = CFG.project_root / "data" / "interim.zip"
+    if not archive_path.exists():
+        return
+
+    data_root = CFG.project_root / "data"
+    extracted = 0
+    with zipfile.ZipFile(archive_path) as archive:
+        for member in archive.infolist():
+            member_path = Path(member.filename)
+            if member.is_dir() or member_path.is_absolute() or ".." in member_path.parts:
+                continue
+            target_path = data_root / member_path
+            if target_path.exists() and target_path.stat().st_size > 0:
+                continue
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as src, target_path.open("wb") as dst:
+                dst.write(src.read())
+            extracted += 1
+
+    if extracted:
+        print(f"Restored {extracted} packaged interim files from {archive_path}")
+        print(f"Marker raw dir after restore: {raw_dir}")
+
+
+def ensure_marker_exports_available(raw_dir: Path) -> list[Path]:
+    files = list_marker_export_files(raw_dir)
+    if files:
+        return files
+
+    _extract_packaged_interim_data(raw_dir)
+    files = list_marker_export_files(raw_dir)
+    if files:
+        return files
+
+    if _has_processed_marker_dataset():
+        print(
+            f"No raw Marker exports found in {raw_dir}. "
+            "Using existing processed Marker dataset from data/processed."
+        )
+        return []
+
+    raise FileNotFoundError(
+        f"No Marker exports found in {raw_dir}. "
+        "Place xlsx/csv files there, unpack data/interim.zip, or set B2B_MARKER_RAW_DIR."
+    )
 
 
 def markdown_table(df: pd.DataFrame, max_rows: int = 20) -> str:
@@ -203,12 +262,9 @@ def main() -> None:
     raw_dir = Path(args.raw_dir).expanduser()
     ensure_parent_dirs()
 
-    files = list_marker_export_files(raw_dir)
+    files = ensure_marker_exports_available(raw_dir)
     if not files:
-        raise FileNotFoundError(
-            f"No Marker exports found in {raw_dir}. "
-            "Place xlsx/csv files there or set B2B_MARKER_RAW_DIR."
-        )
+        return
 
     export_stats = file_level_stats(raw_dir)
     export_stats.to_csv(CFG.marker_export_stats_csv, index=False)
@@ -219,7 +275,10 @@ def main() -> None:
     suppliers = build_marker_supplier_profiles(purchases)
     items = build_marker_item_catalog(purchases)
 
-    purchases.to_parquet(CFG.marker_purchases_parquet, index=False)
+    try:
+        purchases.to_parquet(CFG.marker_purchases_parquet, index=False)
+    except (ImportError, ModuleNotFoundError, ValueError) as exc:
+        print(f"Skipping parquet export for {CFG.marker_purchases_parquet.name}: {exc}")
     purchases.to_csv(CFG.marker_purchases_csv, index=False)
     interactions.to_csv(CFG.marker_interactions_csv, index=False)
     suppliers.to_csv(CFG.marker_suppliers_csv, index=False)

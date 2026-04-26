@@ -69,6 +69,7 @@ class ProcurementStrategyEngine:
             return pd.DataFrame()
         _product_type_match_score = _lazy("_product_type_match_score")
         _normalize_unit = _lazy("_normalize_unit")
+        normalize_text = _lazy("_normalize_text")
 
         neighbors = self.retriever.sim.query_similar_text(query_text, top_k=max(top_k * 6, 60))
         if neighbors is None or neighbors.empty:
@@ -112,6 +113,61 @@ class ProcurementStrategyEngine:
         else:
             scored["unit_match"] = 0.5
 
+        request_region = normalize_text(request.get("delivery_region", ""))
+        scored["region_match"] = scored["region"].fillna("").astype(str).map(
+            lambda value: 0.55
+            if not request_region
+            else 1.0
+            if normalize_text(value) == request_region
+            else 0.35
+            if request_region and request_region in normalize_text(value)
+            else 0.0
+        )
+        if request_region and (scored["region_match"] >= 0.99).any():
+            scored = scored[scored["region_match"] >= 0.99].copy()
+
+        max_lead_days = request.get("max_lead_days")
+        if max_lead_days not in [None, ""]:
+            try:
+                max_lead_days = float(max_lead_days)
+            except (TypeError, ValueError):
+                max_lead_days = None
+        else:
+            max_lead_days = None
+        scored["deadline_fit"] = scored["lead_days"].map(
+            lambda value: 0.55
+            if max_lead_days is None or pd.isna(value)
+            else 1.0
+            if float(value) <= max_lead_days
+            else max(0.0, 1.0 - ((float(value) - max_lead_days) / max(max_lead_days, 1.0)))
+        )
+
+        requested_quantity = float(request.get("quantity") or 0.0)
+        scored["quantity_fit"] = scored["available_quantity"].map(
+            lambda value: 0.5
+            if pd.isna(value) or requested_quantity <= 0
+            else max(0.0, min(1.0, float(value) / max(requested_quantity, 1.0)))
+        )
+
+        quality_threshold = normalize_text(request.get("quality_threshold", "medium"))
+        min_quality = {"low": 0.45, "medium": 0.60, "high": 0.82}.get(quality_threshold, 0.60)
+        scored["quality_fit"] = scored["quality_score"].astype(float).map(
+            lambda value: 0.55
+            if pd.isna(value)
+            else 1.0
+            if float(value) >= min_quality
+            else max(0.0, float(value) / max(min_quality, 1e-9))
+        )
+
+        query_terms = [normalize_text(term) for term in request.get("search_terms", []) if normalize_text(term)]
+        if not query_terms:
+            query_terms = [normalize_text(query_text)] if normalize_text(query_text) else []
+        scored["query_term_score"] = scored["offer_text"].fillna("").astype(str).map(normalize_text).map(
+            lambda text: 0.5
+            if not query_terms
+            else max(0.0, min(1.0, sum(1 for term in query_terms if term and term in text) / max(min(len(query_terms), 6), 1)))
+        )
+
         if scored.empty:
             return pd.DataFrame()
 
@@ -119,6 +175,7 @@ class ProcurementStrategyEngine:
             scored["text_score"].astype(float)
             + scored["product_match"].astype(float)
             + scored["material_match"].astype(float)
+            + scored["query_term_score"].astype(float)
         )
         scored = scored[scored["signal_strength"] > 0].copy()
         if scored.empty:
@@ -127,15 +184,23 @@ class ProcurementStrategyEngine:
         max_price = max(float(scored["price_per_unit"].max()), 1.0)
         scored["price_norm"] = 1.0 - (scored["price_per_unit"] / max_price).clip(0, 1)
         scored["ranking_score"] = (
-            0.35 * scored["text_score"].astype(float)
-            + 0.20 * scored["product_match"].astype(float)
-            + 0.15 * scored["material_match"].astype(float)
+            0.22 * scored["text_score"].astype(float)
+            + 0.16 * scored["product_match"].astype(float)
+            + 0.12 * scored["material_match"].astype(float)
             + 0.10 * scored["unit_match"].astype(float)
-            + 0.10 * scored["quality_score"].astype(float)
+            + 0.10 * scored["query_term_score"].astype(float)
+            + 0.10 * scored["region_match"].astype(float)
+            + 0.07 * scored["deadline_fit"].astype(float)
+            + 0.06 * scored["quantity_fit"].astype(float)
+            + 0.04 * scored["quality_fit"].astype(float)
+            + 0.03 * scored["quality_score"].astype(float)
             + 0.10 * scored["price_norm"].astype(float)
         )
         return (
-            scored.sort_values(["ranking_score", "quality_score"], ascending=False)
+            scored.sort_values(
+                ["ranking_score", "region_match", "quantity_fit", "quality_score"],
+                ascending=False,
+            )
             .head(top_k)
             .reset_index(drop=True)
         )

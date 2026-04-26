@@ -14,7 +14,7 @@ def format_money(value: Any) -> str:
 def format_days(value: Any) -> str:
     if value in [None, ""] or pd.isna(value):
         return "—"
-    return f"{float(value):.1f} дн."
+    return f"{float(value):.1f} days"
 
 
 def format_score(value: Any, pct: bool = False) -> str:
@@ -42,9 +42,9 @@ def format_bool_flag(value: Any) -> str:
 
 
 _QUALITY_TIER_DISPLAY = {
-    "high": "Высокое",
-    "medium": "Среднее",
-    "low": "Базовое",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Basic",
 }
 
 

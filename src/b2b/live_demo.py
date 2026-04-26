@@ -8,45 +8,26 @@ import pandas as pd
 from .config import CFG
 from .live_retrieval import LiveSupplierRetrievalService
 from .operational_db import list_active_supplier_offers, list_ingestion_runs, table_count
-from .procurement_copilot import ProcurementStrategyEngine
+from .procurement_copilot import ProcurementStrategyEngine, normalize_supplier_offers
 
 
 def operational_offers_to_procurement_catalog(offers_df: pd.DataFrame) -> pd.DataFrame:
     if offers_df is None or offers_df.empty:
-        return pd.DataFrame(
-            columns=[
-                "offer_id",
-                "supplier_inn",
-                "supplier_name",
-                "product_name",
-                "description",
-                "material",
-                "unit",
-                "price_per_unit",
-                "currency",
-                "available_quantity",
-                "min_order_quantity",
-                "quality_score",
-                "quality_label",
-                "lead_days",
-                "region",
-                "city",
-                "certifications",
-                "source_file",
-                "offer_text",
-            ]
-        )
+        return normalize_supplier_offers(pd.DataFrame())
 
-    out = pd.DataFrame(
+    raw_catalog = pd.DataFrame(
         {
             "offer_id": offers_df["id"].astype(str).map(lambda x: f"live_offer_{x}"),
             "supplier_inn": offers_df["supplier_inn"].fillna("").astype(str),
             "supplier_name": offers_df["supplier_name"].fillna("").astype(str),
             "product_name": offers_df["offer_title"].fillna("").astype(str),
             "description": offers_df["offer_description"].fillna("").astype(str),
-            "material": "",
+            "material": offers_df["category"].fillna("").astype(str),
+            "material_type": offers_df["category"].fillna("").astype(str),
             "category": offers_df["category"].fillna("").astype(str),
-            "unit": "шт",
+            "unit": offers_df["offer_description"].fillna("").astype(str).map(
+                lambda value: "pcs" if "кирпич" in value.lower() else "t" if "армат" in value.lower() else ""
+            ),
             "price_per_unit": pd.to_numeric(offers_df["price"], errors="coerce"),
             "currency": offers_df["currency"].fillna("RUB").astype(str),
             "available_quantity": 1_000_000.0,
@@ -55,29 +36,25 @@ def operational_offers_to_procurement_catalog(offers_df: pd.DataFrame) -> pd.Dat
             "quality_label": "",
             "lead_days": pd.to_numeric(offers_df["delivery_days"], errors="coerce"),
             "region": offers_df["region"].fillna("").astype(str),
-            "city": "",
-            "certifications": "",
+            "city": offers_df.get("city", "").fillna("").astype(str) if "city" in offers_df.columns else "",
+            "certifications": offers_df.get("certifications", "").fillna("").astype(str) if "certifications" in offers_df.columns else "",
+            "use_case": "",
+            "frost_resistance": "",
+            "strength_grade": "",
+            "diameter": "",
+            "strength_class": "",
             "source_file": offers_df["source"].fillna("").astype(str),
             "source": offers_df["source"].fillna("").astype(str),
             "last_seen_at": offers_df["last_seen_at"],
             "is_active": offers_df["is_active"],
-            "missing_quality_score": offers_df["quality_score"].isna(),
-            "missing_logistics_score": offers_df["logistics_score"].isna(),
             "logistics_score": pd.to_numeric(offers_df["logistics_score"], errors="coerce"),
-            "is_proxy_offer": offers_df["external_id"].fillna("").astype(str).str.contains("proxy_offer", case=False, na=False),
+            "material_properties_json": "{}",
         }
     )
-    out["offer_text"] = (
-        out["product_name"].fillna("").astype(str)
-        + " | "
-        + out["description"].fillna("").astype(str)
-        + " | "
-        + out["category"].fillna("").astype(str)
-        + " | "
-        + out["region"].fillna("").astype(str)
-        + " | "
-        + out["supplier_name"].fillna("").astype(str)
-    )
+    out = normalize_supplier_offers(raw_catalog, source_file="operational_db")
+    out["available_quantity"] = pd.to_numeric(out["available_quantity"], errors="coerce").fillna(0.0)
+    out.loc[out["available_quantity"] <= 0, "available_quantity"] = 1_000_000.0
+    out["lead_days"] = pd.to_numeric(out["lead_days"], errors="coerce").fillna(14.0)
     return out
 
 
@@ -121,6 +98,8 @@ def run_live_demo_query(
     db = db_path or CFG.operational_db
     retrieval = LiveSupplierRetrievalService(db_path=db)
     offers_df = retrieval.search_by_filters(query_text, category=category, region=region, top_k=max(top_k * 3, 30))
+    if offers_df.empty:
+        offers_df = retrieval.search(query_text, top_k=max(top_k * 3, 30))
     if offers_df.empty:
         offers_df = list_active_supplier_offers(db_path=db)
     adapted = operational_offers_to_procurement_catalog(offers_df)

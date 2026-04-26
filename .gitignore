@@ -56,3 +56,4 @@ playwright/.auth/
 *.pdf
 probe.txt
 .claude/
+data/operational_demo.sqlite3

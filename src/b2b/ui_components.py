@@ -172,9 +172,62 @@ html, body, [class*="css"] { font-family: 'Inter', sans-serif !important; }
     background: rgba(255,255,255,0.04) !important;
     border: 1px solid rgba(99,102,241,0.2) !important;
     border-radius: 12px !important;
-    padding: 14px 18px !important;
+    padding: 14px 16px !important;
+    min-height: 124px !important;
+    overflow: visible !important;
 }
-[data-testid="stMetricValue"] { color: #6366F1 !important; font-weight: 700 !important; }
+[data-testid="stMetricLabel"] {
+    min-height: 2.15rem !important;
+    line-height: 1.15 !important;
+    white-space: normal !important;
+}
+[data-testid="stMetricValue"] {
+    color: #6366F1 !important;
+    font-weight: 700 !important;
+    font-size: clamp(1.45rem, 0.95rem + 1.05vw, 2.35rem) !important;
+    line-height: 1.08 !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+}
+[data-testid="stMetricValue"] > div {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    overflow-wrap: normal !important;
+    word-break: normal !important;
+}
+[data-testid="stMetricValue"] [data-testid="stMarkdownContainer"],
+[data-testid="stMetricValue"] [data-testid="stMarkdownContainer"] p {
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: normal !important;
+    overflow-wrap: normal !important;
+    word-break: normal !important;
+    margin: 0 !important;
+}
+
+.hero-metric-card {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(99,102,241,0.2);
+    border-radius: 12px;
+    padding: 14px 18px;
+    min-height: 132px;
+}
+.hero-metric-label {
+    color: rgba(250,250,250,0.85);
+    font-size: 0.95rem;
+    line-height: 1.2;
+    margin-bottom: 14px;
+}
+.hero-metric-value {
+    color: #6366F1;
+    font-weight: 700;
+    font-size: clamp(1.5rem, 1.2rem + 0.9vw, 2.2rem);
+    line-height: 1.1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
 
 /* ─── Buttons ─────────────────────────────────────────────── */
 .stButton > button[kind="primary"] {
@@ -246,7 +299,7 @@ def supplier_card(rank: int, inn: str, score: float, score_label: str, meta: str
     return f"""
 <div class="supplier-card">
   <div class="supplier-rank">{rank_icon(rank)}</div>
-  <div class="supplier-inn">ИНН {_esc(inn)}</div>
+  <div class="supplier-inn">Tax ID {_esc(inn)}</div>
   {meta_block}
   <div class="score-bar-wrap">
     <div class="score-bar-bg">
@@ -262,9 +315,9 @@ def strategy_card(rank: int, inn: str, share_pct: float, quality_tier: str, logi
 <div class="strategy-card">
   <div class="supplier-rank">{rank_icon(rank - 1)}</div>
   <div class="strategy-share">{share_pct}%</div>
-  <div class="strategy-inn">ИНН {_esc(inn)}</div>
+  <div class="strategy-inn">Tax ID {_esc(inn)}</div>
   <div class="supplier-meta">{_esc(quality_tier)}</div>
-  <div class="supplier-meta">Регион {_esc(region)} &nbsp;|&nbsp; Логистика {logistics:.0%}</div>
+  <div class="supplier-meta">Region {_esc(region)} &nbsp;|&nbsp; Logistics {logistics:.0%}</div>
 </div>"""
 
 
@@ -272,9 +325,9 @@ def neighbor_card(inn: str, similarity: float, shared: int) -> str:
     pct = int(similarity * 100)
     return f"""
 <div class="neighbor-card">
-  <b>ИНН {_esc(inn)}</b>
-  <span class="stat-pill">сходство {pct}%</span>
-  <span class="stat-pill">общих поставщиков: {int(shared)}</span>
+  <b>Tax ID {_esc(inn)}</b>
+  <span class="stat-pill">similarity {pct}%</span>
+  <span class="stat-pill">shared suppliers: {int(shared)}</span>
   <div class="score-bar-bg" style="margin-top:8px;">
     <div class="score-bar-fill" style="width:{pct}%;background:linear-gradient(90deg,#10B981,#6366F1);"></div>
   </div>

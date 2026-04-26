@@ -29,50 +29,50 @@ def load_demo_user() -> dict:
         "company_name": "Demo Company",
         "role": "both",
         "inn": "7700000000",
-        "region": "Москва",
+        "region": "Moscow",
         "email": "demo@local",
     }
 
 
 def render_auth_screen() -> None:
-    section_header("", "Вход и Регистрация", "Демо-сервис для заказчиков и поставщиков.")
-    tab_login, tab_register = st.tabs(["Войти", "Регистрация"])
+    section_header("", "Sign In and Registration", "Demo workspace for buyers and suppliers.")
+    tab_login, tab_register = st.tabs(["Sign In", "Register"])
 
     with tab_login:
         with st.form("login_form"):
             email = st.text_input("Email")
-            password = st.text_input("Пароль", type="password")
-            submitted = st.form_submit_button("Войти", use_container_width=True, type="primary")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Sign In", use_container_width=True, type="primary")
         if submitted:
             try:
                 user = api_client.login(email, password)
             except APIError as exc:
-                st.error(f"Не удалось связаться с backend: {exc}")
+                st.error(f"Could not reach the backend: {exc}")
                 return
             if user is None:
-                st.error("Неверный email или пароль.")
+                st.error("Incorrect email or password.")
             else:
                 st.session_state["user_id"] = user["id"]
                 st.rerun()
 
     with tab_register:
         with st.form("register_form"):
-            full_name = st.text_input("ФИО")
-            company_name = st.text_input("Компания")
+            full_name = st.text_input("Full name")
+            company_name = st.text_input("Company")
             role = st.selectbox(
-                "Роль",
+                "Role",
                 ["buyer", "supplier", "both"],
                 format_func=lambda x: {
-                    "buyer": "Заказчик",
-                    "supplier": "Поставщик",
-                    "both": "Обе роли",
+                    "buyer": "Buyer",
+                    "supplier": "Supplier",
+                    "both": "Both roles",
                 }[x],
             )
-            inn = st.text_input("ИНН компании")
-            region = st.text_input("Регион")
+            inn = st.text_input("Company tax ID")
+            region = st.text_input("Region")
             email = st.text_input("Email", key="register_email")
-            password = st.text_input("Пароль", type="password", key="register_password")
-            submitted = st.form_submit_button("Создать аккаунт", use_container_width=True, type="primary")
+            password = st.text_input("Password", type="password", key="register_password")
+            submitted = st.form_submit_button("Create account", use_container_width=True, type="primary")
         if submitted:
             try:
                 api_client.register_user(
@@ -86,10 +86,10 @@ def render_auth_screen() -> None:
                 )
             except APIError as exc:
                 if exc.status_code == 409:
-                    st.error("Пользователь с таким email уже существует.")
+                    st.error("A user with this email already exists.")
                 elif exc.status_code == 400:
                     st.error(str(exc))
                 else:
-                    st.error(f"Не удалось зарегистрировать: {exc}")
+                    st.error(f"Could not complete registration: {exc}")
             else:
-                st.success("Аккаунт создан. Теперь можно войти.")
+                st.success("Account created. You can sign in now.")

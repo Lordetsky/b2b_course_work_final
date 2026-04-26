@@ -12,47 +12,47 @@ from b2b.ui_components import section_header
 def render_supplier_offer_form(user: dict) -> None:
     section_header(
         "",
-        "Личный Кабинет Поставщика",
-        "Публикация и управление офферами для закупочного copilot.",
+        "Supplier Workspace",
+        "Publish and manage offers for the procurement copilot.",
     )
     with st.form("manual_offer_form"):
         c1, c2, c3 = st.columns(3)
         with c1:
-            offer_title = st.text_input("Название оффера")
-            material_type = st.selectbox("Тип материала", ["rebar", "brick", "general"])
-            category = st.selectbox("Категория", ["rebar", "brick", "general"])
-            unit = st.selectbox("Единица", ["шт", "кг", "т", "м", "м²", "пог.м", "л", "ч", "упак"])
-            price_per_unit = st.number_input("Цена за единицу", min_value=0.0, value=100.0, step=10.0)
+            offer_title = st.text_input("Offer title")
+            material_type = st.selectbox("Material type", ["rebar", "brick", "general"])
+            category = st.selectbox("Category", ["rebar", "brick", "general"])
+            unit = st.selectbox("Unit", ["pcs", "kg", "t", "m", "m²", "linear m", "l", "h", "pack"])
+            price_per_unit = st.number_input("Price per unit", min_value=0.0, value=100.0, step=10.0)
         with c2:
-            available_quantity = st.number_input("Доступный объём", min_value=0.0, value=1000.0, step=10.0)
-            lead_days = st.number_input("Срок поставки, дней", min_value=0.0, value=7.0, step=1.0)
+            available_quantity = st.number_input("Available quantity", min_value=0.0, value=1000.0, step=10.0)
+            lead_days = st.number_input("Lead time, days", min_value=0.0, value=7.0, step=1.0)
             quality_label = st.selectbox(
-                "Уровень качества",
+                "Quality level",
                 ["low", "medium", "high"],
                 format_func=lambda x: {
-                    "low": "Бюджетный",
-                    "medium": "Стандартный",
-                    "high": "Премиальный",
+                    "low": "Budget",
+                    "medium": "Standard",
+                    "high": "Premium",
                 }[x],
             )
-            region = st.text_input("Регион поставщика", value=user.get("region", ""))
-            is_active = st.checkbox("Оффер активен", value=True)
+            region = st.text_input("Supplier region", value=user.get("region", ""))
+            is_active = st.checkbox("Offer is active", value=True)
         with c3:
             use_case = st.selectbox(
-                "Сценарий использования",
+                "Use case",
                 ["general", "internal_walls", "facade", "load_bearing", "construction_frame"],
             )
-            frost_resistance = st.text_input("Морозостойкость", placeholder="Например: F100")
-            strength_grade = st.text_input("Марка прочности", placeholder="Например: M150")
-            diameter = st.text_input("Диаметр", placeholder="Например: 12 мм")
-            strength_class = st.text_input("Класс прочности", placeholder="Например: A500C")
-        description = st.text_area("Описание оффера")
-        certifications = st.text_input("Сертификаты / маркировки")
-        submitted = st.form_submit_button("Опубликовать оффер", type="primary", use_container_width=True)
+            frost_resistance = st.text_input("Frost resistance", placeholder="For example: F100")
+            strength_grade = st.text_input("Strength grade", placeholder="For example: M150")
+            diameter = st.text_input("Diameter", placeholder="For example: 12 mm")
+            strength_class = st.text_input("Strength class", placeholder="For example: A500C")
+        description = st.text_area("Offer description")
+        certifications = st.text_input("Certificates / labels")
+        submitted = st.form_submit_button("Publish offer", type="primary", use_container_width=True)
 
     if submitted:
         if not offer_title.strip():
-            st.error("Укажи название оффера.")
+            st.error("Please enter an offer title.")
         else:
             quality_score = {"low": 0.30, "medium": 0.60, "high": 0.85}[quality_label]
             material_properties = {
@@ -92,17 +92,17 @@ def render_supplier_offer_form(user: dict) -> None:
                     user_id=user["id"],
                 )
             except APIError as exc:
-                st.error(f"Не удалось опубликовать: {exc}")
+                st.error(f"Could not publish the offer: {exc}")
             else:
-                st.success("Оффер опубликован.")
+                st.success("Offer published.")
 
     try:
         my_offers = pd.DataFrame(api_client.list_user_offers(user_id=user["id"]))
     except APIError as exc:
-        st.error(f"Backend недоступен: {exc}")
+        st.error(f"Backend is unavailable: {exc}")
         return
     if not my_offers.empty:
-        st.markdown("### Мои офферы")
+        st.markdown("### My offers")
         cols = [c for c in (
             "offer_title", "category", "region", "price_per_unit",
             "available_quantity", "quality_label", "lead_days", "is_active",
@@ -113,15 +113,15 @@ def render_supplier_offer_form(user: dict) -> None:
 def render_upload_catalog(user: dict) -> None:
     section_header(
         "",
-        "Загрузка Каталога",
-        "Загрузи CSV/XLSX, а мы распарсим офферы автоматически.",
+        "Catalog Upload",
+        "Upload a CSV or Excel file and the app will parse supplier offers automatically.",
     )
     uploaded_files = st.file_uploader(
-        "Каталоги поставщика",
+        "Supplier catalogs",
         type=["csv", "xlsx", "xls", "xlsm"],
         accept_multiple_files=True,
     )
-    if uploaded_files and st.button("Распарсить и опубликовать", type="primary", use_container_width=True):
+    if uploaded_files and st.button("Parse and publish", type="primary", use_container_width=True):
         total_rows = 0
         for uploaded_file in uploaded_files:
             parsed = parse_uploaded_offer_file(uploaded_file)
@@ -132,6 +132,6 @@ def render_upload_catalog(user: dict) -> None:
             try:
                 total_rows += api_client.bulk_create_user_offers(parsed, user_id=user["id"])
             except APIError as exc:
-                st.error(f"Не удалось загрузить каталог: {exc}")
+                st.error(f"Could not upload the catalog: {exc}")
                 return
-        st.success(f"Загружено офферов: {total_rows}")
+        st.success(f"Offers uploaded: {total_rows}")

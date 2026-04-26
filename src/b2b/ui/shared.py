@@ -23,6 +23,8 @@ from b2b.retrieval_service import (
     DATA_SOURCE_UPLOADED,
     build_source_snapshot,
 )
+from b2b.live_demo import summarize_live_data_source
+from b2b.runtime_assets import ensure_marker_models_ready, ensure_packaged_data_unpacked, load_marker_history
 from b2b.uploads import UploadValidationError, persist_uploaded_file
 
 logger = logging.getLogger(__name__)
@@ -30,10 +32,10 @@ logger = logging.getLogger(__name__)
 
 COPILOT_USER_MODES = ["Guest", "Registered buyer", "Supplier", "Admin"]
 COPILOT_SOURCE_OPTIONS = [
-    DATA_SOURCE_DEMO,
     DATA_SOURCE_OPERATIONAL,
     DATA_SOURCE_UPLOADED,
     DATA_SOURCE_MOCK,
+    DATA_SOURCE_DEMO,
 ]
 
 
@@ -147,6 +149,8 @@ def init_copilot_state() -> None:
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    if st.session_state.get("copilot_source") == DATA_SOURCE_DEMO:
+        st.session_state["copilot_source"] = DATA_SOURCE_OPERATIONAL
 
 
 def persist_uploaded_marker_file(uploaded_file) -> Path | None:
@@ -156,7 +160,7 @@ def persist_uploaded_marker_file(uploaded_file) -> Path | None:
     try:
         path = persist_uploaded_file(uploaded_file, prefix="copilot_marker_")
     except UploadValidationError as exc:
-        st.error(f"Не получилось принять файл: {exc}")
+        st.error(f"Could not accept the file: {exc}")
         return None
     previous = st.session_state.get("copilot_uploaded_marker_path")
     if previous:
@@ -190,9 +194,9 @@ def copilot_mode_profile(mode: str, user: dict) -> dict:
         },
         "Supplier": {
             "buyer_inn": user.get("inn") or "7700000000",
-            "company_name": user.get("company_name") or 'ООО "Системный Партнер"',
+            "company_name": user.get("company_name") or 'System Partner LLC',
             "supplier_inn": user.get("inn") or "7701234567",
-            "supplier_name": user.get("company_name") or 'ООО "Системный Партнер"',
+            "supplier_name": user.get("company_name") or 'System Partner LLC',
         },
         "Admin": {
             "buyer_inn": user.get("inn") or "7700000000",
@@ -212,13 +216,22 @@ def get_copilot_snapshot() -> dict:
     try:
         snapshot = api_client.copilot_snapshot(source)
     except APIError:
-        return {"source_label": source, "offers_table": pd.DataFrame(), "metadata": {}}
+        if source == DATA_SOURCE_UPLOADED:
+            return {"source_label": source, "offers_table": pd.DataFrame(), "metadata": {}}
+        snapshot = build_source_snapshot(source, uploaded_file=None)
     offers = snapshot.get("offers_table")
     if isinstance(offers, list):
         snapshot["offers_table"] = pd.DataFrame(offers)
     elif not isinstance(offers, pd.DataFrame):
         snapshot["offers_table"] = pd.DataFrame()
     return snapshot
+
+
+def get_operational_summary() -> dict:
+    try:
+        return api_client.operational_summary()
+    except APIError:
+        return summarize_live_data_source(db_path=CFG.operational_db)
 
 
 def normalize_offers_for_ui(snapshot: dict) -> pd.DataFrame:
@@ -279,31 +292,32 @@ def set_offer_status(row: pd.Series, source_label: str, is_active: bool) -> None
             api_client.set_offer_active(int(row["id"]), is_active)
             return
         except APIError as exc:
-            st.error(f"Не удалось обновить оффер: {exc}")
+            st.error(f"Could not update the offer: {exc}")
             return
     key = f"{source_label}:{row.get('offer_id', row.name)}"
     st.session_state["copilot_offer_status_overrides"][key] = bool(is_active)
 
 
 def demo_data_status() -> list[tuple[str, str, str]]:
+    ensure_packaged_data_unpacked(datasets=("processed",))
     checks = [
         (
             "Marker history (parquet/csv)",
             CFG.marker_purchases_parquet.exists() or CFG.marker_purchases_csv.exists(),
-            "AI Strategy и Copilot будут работать только на встроенном demo-каталоге. "
-            "Полная история: `python run_pipeline.py`.",
+            "AI Strategy and Copilot will use the built-in demo catalog only. "
+            "To rebuild the full history: `python run_pipeline.py`.",
         ),
         (
             "Marker ML models",
             CFG.marker_models_dir.exists() and any(CFG.marker_models_dir.glob("*.pkl")),
-            "Вкладка Model Lab покажет встроенные дефолтные метрики. "
-            "Обучить модели: `python scripts/08_train_and_save_models.py`.",
+            "Model Lab will fall back to built-in default metrics. "
+            "To train the models: `python scripts/08_train_and_save_models.py`.",
         ),
         (
             "Supplier offers CSV",
             CFG.supplier_offers_csv.exists(),
-            "Каталог поставщиков пуст, используется hardcoded demo. "
-            "Сгенерировать: `python scripts/10_prepare_service_demo.py`.",
+            "The supplier catalog is empty, so the hardcoded demo catalog is used. "
+            "To generate it: `python scripts/10_prepare_service_demo.py`.",
         ),
     ]
     return [("warning", label, hint) for label, present, hint in checks if not present]
@@ -318,28 +332,23 @@ def load_copilot_metrics() -> pd.DataFrame:
     except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
         logger.exception("Failed to read marker_metrics.csv at %s", path)
         st.warning(
-            f"Не удалось прочитать `{path.name}` — показываю встроенные дефолтные метрики. "
-            f"Причина: {exc}"
+            f"Could not read `{path.name}`. Showing built-in default metrics instead. "
+            f"Reason: {exc}"
         )
         return DEFAULT_METRICS.copy()
 
 
 @st.cache_data(show_spinner=False)
 def load_history_purchases(_signature: tuple[float, float]) -> pd.DataFrame:
-    if CFG.marker_purchases_parquet.exists():
-        try:
-            return pd.read_parquet(CFG.marker_purchases_parquet)
-        except (OSError, ValueError) as exc:
-            logger.exception(
-                "Failed to read parquet %s; falling back to CSV", CFG.marker_purchases_parquet
-            )
-            st.warning(
-                f"Не удалось прочитать parquet `{CFG.marker_purchases_parquet.name}` "
-                f"({exc.__class__.__name__}). Пробую CSV-фолбэк."
-            )
-    if CFG.marker_purchases_csv.exists():
-        return pd.read_csv(CFG.marker_purchases_csv)
-    return pd.DataFrame()
+    try:
+        return load_marker_history()
+    except (ImportError, ModuleNotFoundError, OSError, ValueError) as exc:
+        logger.exception("Failed to load marker history")
+        st.warning(
+            f"Could not load procurement history ({exc.__class__.__name__}). "
+            "Trying the built-in fallback."
+        )
+        return pd.DataFrame()
 
 
 def load_marketplace_offers() -> pd.DataFrame:
@@ -381,6 +390,8 @@ def load_signed_model(filename: str):
 
 @st.cache_resource(show_spinner=False)
 def load_model_lab_stack(_signature: tuple[float, ...]):
+    ensure_packaged_data_unpacked(datasets=("processed",))
+    ensure_marker_models_ready()
     purchases = load_history_purchases(history_signature())
     interactions = (
         pd.read_csv(CFG.marker_interactions_csv) if CFG.marker_interactions_csv.exists() else pd.DataFrame()

@@ -53,3 +53,12 @@ def test_parse_complex_request_with_filters_overrides_region_and_budget():
     assert parsed.region == "Казань"
     assert parsed.budget == 250_000
     assert parsed.deadline == 14
+
+
+def test_parse_complex_request_accepts_backend_aliases_for_strategy_and_split():
+    parsed = parse_complex_procurement_request(
+        "кирпич 1000 штук",
+        optional_filters={"strategy": "cheapest", "allow_split": False},
+    )
+    assert parsed.preferred_strategy == "cheapest"
+    assert parsed.allow_split_strategy is False

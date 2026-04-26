@@ -5,17 +5,16 @@ import pandas as pd
 from b2b.config import CFG
 from b2b.model_signing import signed_load
 from b2b.optimizer import ProcurementOptimizer
+from b2b.runtime_assets import ensure_marker_models_ready, ensure_packaged_data_unpacked, load_marker_history
 
 
 def main() -> None:
+    ensure_packaged_data_unpacked(datasets=("processed",))
+    ensure_marker_models_ready()
     if not CFG.marker_purchases_parquet.exists() and not CFG.marker_purchases_csv.exists():
         raise FileNotFoundError("Run scripts/05_prepare_marker_data.py first.")
 
-    purchases = (
-        pd.read_parquet(CFG.marker_purchases_parquet)
-        if CFG.marker_purchases_parquet.exists()
-        else pd.read_csv(CFG.marker_purchases_csv)
-    )
+    purchases = load_marker_history()
     suppliers = pd.read_csv(CFG.marker_suppliers_csv)
     hybrid = signed_load(CFG.marker_models_dir / "hybrid_model.pkl")
 

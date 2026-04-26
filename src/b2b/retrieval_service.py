@@ -10,14 +10,14 @@ import pandas as pd
 
 from .config import CFG
 from .live_demo import operational_offers_to_procurement_catalog
-from .operational_db import init_operational_db, list_supplier_offers, list_user_offers
+from .operational_db import init_operational_db, list_supplier_offers
 from .procurement_connectors import MarkerExcelConnector, MockLiveConnector
 from .procurement_copilot import (
     ProcurementStrategyEngine,
     build_demo_offer_catalog,
-    build_market_offer_catalog_from_history,
     normalize_supplier_offers,
 )
+from .runtime_assets import ensure_packaged_data_unpacked, load_marker_history
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,19 @@ DATA_SOURCE_DEMO = "Demo dataset"
 DATA_SOURCE_OPERATIONAL = "Operational database"
 DATA_SOURCE_UPLOADED = "Uploaded Marker export"
 DATA_SOURCE_MOCK = "Mock live data"
+_DEMO_MATERIAL_TYPES = {"brick", "rebar", "concrete", "cement", "lumber", "metal", "pipe"}
+_DEMO_MATERIAL_TERMS = {
+    "кирпич",
+    "арматур",
+    "бетон",
+    "цемент",
+    "дерев",
+    "доск",
+    "пиломат",
+    "металл",
+    "сталь",
+    "труб",
+}
 
 
 def _file_signature(path: Path) -> float:
@@ -33,24 +46,16 @@ def _file_signature(path: Path) -> float:
 
 
 def _load_history_purchases() -> pd.DataFrame:
-    if CFG.marker_purchases_parquet.exists():
-        try:
-            return pd.read_parquet(CFG.marker_purchases_parquet)
-        except (OSError, ValueError) as exc:
-            logger.warning(
-                "Failed to read parquet history %s (%s); falling back to CSV",
-                CFG.marker_purchases_parquet,
-                exc,
-            )
-    if CFG.marker_purchases_csv.exists():
-        return pd.read_csv(CFG.marker_purchases_csv)
-    return pd.DataFrame()
+    return load_marker_history()
 
 
 _ENGINE_CACHE: dict[str, ProcurementStrategyEngine] = {}
 _ENGINE_CACHE_KEY: dict[str, str] = {}  # data_source -> hash of catalog
 _ENGINE_CACHE_TIME: dict[str, float] = {}  # data_source -> timestamp
 _ENGINE_CACHE_TTL = 300  # seconds
+_SNAPSHOT_CACHE: dict[str, dict[str, Any]] = {}
+_SNAPSHOT_CACHE_KEY: dict[str, tuple[Any, ...]] = {}
+_SNAPSHOT_CACHE_TIME: dict[str, float] = {}
 
 
 def _catalog_hash(catalog: pd.DataFrame) -> str:
@@ -83,23 +88,71 @@ def _get_cached_engine(data_source: str, catalog: pd.DataFrame) -> ProcurementSt
     return engine
 
 
+def _snapshot_signature(source_label: str, uploaded_file: str | Path | None = None) -> tuple[Any, ...]:
+    if source_label == DATA_SOURCE_OPERATIONAL:
+        return (
+            source_label,
+            _file_signature(CFG.operational_db),
+            _file_signature(CFG.supplier_offers_csv),
+            _file_signature(CFG.marker_purchases_csv),
+        )
+    if source_label == DATA_SOURCE_UPLOADED and uploaded_file:
+        path = Path(uploaded_file)
+        return (source_label, str(path), _file_signature(path))
+    if source_label == DATA_SOURCE_DEMO:
+        return (
+            source_label,
+            _file_signature(CFG.supplier_offers_csv),
+            _file_signature(CFG.marker_purchases_csv),
+        )
+    return (source_label,)
+
+
+def _cached_snapshot(
+    source_label: str,
+    signature: tuple[Any, ...],
+    builder,
+) -> dict[str, Any]:
+    now = time.monotonic()
+    if (
+        source_label in _SNAPSHOT_CACHE
+        and _SNAPSHOT_CACHE_KEY.get(source_label) == signature
+        and (now - _SNAPSHOT_CACHE_TIME.get(source_label, 0.0)) < _ENGINE_CACHE_TTL
+    ):
+        return _SNAPSHOT_CACHE[source_label]
+
+    snapshot = builder()
+    _SNAPSHOT_CACHE[source_label] = snapshot
+    _SNAPSHOT_CACHE_KEY[source_label] = signature
+    _SNAPSHOT_CACHE_TIME[source_label] = now
+    return snapshot
+
+
 def _demo_marketplace_offers() -> pd.DataFrame:
-    init_operational_db(CFG.operational_db)
+    ensure_packaged_data_unpacked(datasets=("processed",))
     pieces: list[pd.DataFrame] = []
-    db_offers = list_user_offers(db_path=CFG.operational_db, active_only=True)
-    if not db_offers.empty:
-        pieces.append(normalize_supplier_offers(db_offers))
 
     if CFG.supplier_offers_csv.exists():
-        pieces.append(normalize_supplier_offers(pd.read_csv(CFG.supplier_offers_csv)))
+        raw_offers = pd.read_csv(CFG.supplier_offers_csv)
+        searchable = (
+            raw_offers.get("category", pd.Series("", index=raw_offers.index)).fillna("").astype(str)
+            + " | "
+            + raw_offers.get("material_type", pd.Series("", index=raw_offers.index)).fillna("").astype(str)
+            + " | "
+            + raw_offers.get("material", pd.Series("", index=raw_offers.index)).fillna("").astype(str)
+            + " | "
+            + raw_offers.get("product_name", pd.Series("", index=raw_offers.index)).fillna("").astype(str)
+        ).str.lower()
+        mask = (
+            raw_offers.get("category", pd.Series("", index=raw_offers.index)).fillna("").astype(str).str.lower().isin(_DEMO_MATERIAL_TYPES)
+            | raw_offers.get("material_type", pd.Series("", index=raw_offers.index)).fillna("").astype(str).str.lower().isin(_DEMO_MATERIAL_TYPES)
+            | searchable.map(lambda text: any(term in text for term in _DEMO_MATERIAL_TERMS))
+        )
+        pieces.append(normalize_supplier_offers(raw_offers[mask].copy()))
 
     demo_offers = build_demo_offer_catalog()
     if not demo_offers.empty:
         pieces.append(demo_offers)
-
-    history = _load_history_purchases()
-    if not history.empty:
-        pieces.append(build_market_offer_catalog_from_history(history))
 
     if not pieces:
         return pd.DataFrame()
@@ -262,24 +315,45 @@ def _uploaded_or_mock_snapshot(records: list[dict[str, Any]], source_label: str)
     }
 
 
+def _build_operational_snapshot(source_label: str) -> dict[str, Any]:
+    init_operational_db(CFG.operational_db)
+    offers_table = list_supplier_offers(db_path=CFG.operational_db, active_only=None)
+    procurement_catalog = operational_offers_to_procurement_catalog(
+        offers_table[offers_table["is_active"] == 1].copy() if not offers_table.empty else offers_table
+    )
+    return {
+        "source_label": source_label,
+        "offers_table": offers_table,
+        "procurement_catalog": procurement_catalog,
+    }
+
+
+def _build_demo_snapshot() -> dict[str, Any]:
+    catalog = normalize_supplier_offers(_demo_marketplace_offers())
+    return {
+        "source_label": DATA_SOURCE_DEMO,
+        "offers_table": _catalog_to_offer_table(catalog, source_label=DATA_SOURCE_DEMO),
+        "procurement_catalog": catalog,
+    }
+
+
 def build_source_snapshot(data_source: str, uploaded_file: str | Path | None = None) -> dict[str, Any]:
     source_label = str(data_source or DATA_SOURCE_DEMO)
+    ensure_packaged_data_unpacked(datasets=("processed",))
 
     if source_label == DATA_SOURCE_OPERATIONAL:
-        init_operational_db(CFG.operational_db)
-        offers_table = list_supplier_offers(db_path=CFG.operational_db, active_only=None)
-        procurement_catalog = operational_offers_to_procurement_catalog(
-            offers_table[offers_table["is_active"] == 1].copy() if not offers_table.empty else offers_table
+        return _cached_snapshot(
+            source_label,
+            _snapshot_signature(source_label),
+            lambda: _build_operational_snapshot(source_label),
         )
-        return {
-            "source_label": source_label,
-            "offers_table": offers_table,
-            "procurement_catalog": procurement_catalog,
-        }
 
     if source_label == DATA_SOURCE_UPLOADED and uploaded_file:
-        connector = MarkerExcelConnector(uploaded_file)
-        return _uploaded_or_mock_snapshot(connector.fetch_records(), source_label=source_label)
+        return _cached_snapshot(
+            source_label,
+            _snapshot_signature(source_label, uploaded_file),
+            lambda: _uploaded_or_mock_snapshot(MarkerExcelConnector(uploaded_file).fetch_records(), source_label=source_label),
+        )
 
     if source_label == DATA_SOURCE_UPLOADED:
         return {
@@ -291,12 +365,11 @@ def build_source_snapshot(data_source: str, uploaded_file: str | Path | None = N
     if source_label == DATA_SOURCE_MOCK:
         return _uploaded_or_mock_snapshot(MockLiveConnector().fetch_records(), source_label=source_label)
 
-    catalog = normalize_supplier_offers(_demo_marketplace_offers())
-    return {
-        "source_label": DATA_SOURCE_DEMO,
-        "offers_table": _catalog_to_offer_table(catalog, source_label=DATA_SOURCE_DEMO),
-        "procurement_catalog": catalog,
-    }
+    return _cached_snapshot(
+        DATA_SOURCE_DEMO,
+        _snapshot_signature(DATA_SOURCE_DEMO),
+        _build_demo_snapshot,
+    )
 
 
 def retrieve_supplier_offers(

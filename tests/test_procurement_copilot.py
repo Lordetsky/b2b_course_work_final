@@ -168,6 +168,161 @@ def test_run_procurement_recommendation_builds_procurement_plan_for_construction
     assert result["copilot"]["confidence_level"] in {"high", "medium", "low"}
 
 
+def test_run_procurement_recommendation_prefers_single_supplier_when_one_can_cover_full_demand():
+    brick_offers = normalize_supplier_offers(
+        pd.DataFrame(
+            {
+                "supplier_inn": ["2801000001", "2802000002", "2803000003"],
+                "supplier_name": ["Amur Brick Hub", "Budget Brick East", "Fast Brick Route"],
+                "product_name": [
+                    "Facing brick full truckload",
+                    "Budget brick batch",
+                    "Fast delivery brick batch",
+                ],
+                "description": [
+                    "Ceramic brick with enough stock for a full truckload",
+                    "Lower-price ceramic brick, limited stock",
+                    "Quick-delivery ceramic brick, limited stock",
+                ],
+                "material": ["керамика", "керамика", "керамика"],
+                "unit": ["шт", "шт", "шт"],
+                "price_per_unit": [17.5, 15.0, 16.0],
+                "available_quantity": [20000, 8000, 7000],
+                "quality_label": ["medium", "medium", "medium"],
+                "quality_score": [0.7, 0.62, 0.66],
+                "lead_days": [9, 12, 6],
+                "region": ["Амурская область", "Амурская область", "Амурская область"],
+            }
+        )
+    )
+
+    result = run_procurement_recommendation(
+        request_text="хочу фуру кирпичей из 10000 штук",
+        filters={
+            "strategy": "cheapest",
+            "allow_split": True,
+            "region": "Амурская область",
+            "matching_mode": "mixed",
+        },
+        data_source="Demo dataset",
+        snapshot={"source_label": "test", "procurement_catalog": brick_offers},
+    )
+
+    assert result["recommended_strategy_row"]["strategy"] == "cheapest"
+    allocations = result["selected_strategy_plan"]["allocations"]
+    assert len(allocations) == 1
+    assert allocations[0]["supplier_name"] == "Amur Brick Hub"
+    assert allocations[0]["allocated_quantity"] == 10000.0
+
+
+def test_run_procurement_recommendation_changes_supplier_when_strategy_changes():
+    brick_offers = normalize_supplier_offers(
+        pd.DataFrame(
+            {
+                "supplier_inn": ["7704000001", "7704000002", "7704000003", "7704000004"],
+                "supplier_name": ["Balanced Brick", "Cheapest Brick", "Fastest Brick", "Quality Brick"],
+                "product_name": [
+                    "Balanced ceramic brick",
+                    "Budget ceramic brick",
+                    "Express ceramic brick",
+                    "Premium ceramic brick",
+                ],
+                "description": [
+                    "Balanced offer for general construction",
+                    "Lowest unit price with a slower lane",
+                    "Fast dispatch route for urgent deliveries",
+                    "Highest-grade ceramic brick for visible works",
+                ],
+                "material": ["керамика", "керамика", "керамика", "керамика"],
+                "unit": ["шт", "шт", "шт", "шт"],
+                "price_per_unit": [17.5, 14.0, 19.5, 25.0],
+                "available_quantity": [20000, 20000, 20000, 20000],
+                "quality_label": ["medium", "medium", "medium", "high"],
+                "quality_score": [0.75, 0.55, 0.62, 0.95],
+                "lead_days": [5, 11, 2, 6],
+                "region": ["Амурская область", "Амурская область", "Амурская область", "Амурская область"],
+            }
+        )
+    )
+
+    def _selected_supplier(strategy: str) -> str:
+        result = run_procurement_recommendation(
+            request_text="хочу фуру кирпичей из 10000 штук",
+            filters={
+                "strategy": strategy,
+                "allow_split": False,
+                "region": "Амурская область",
+                "matching_mode": "mixed",
+            },
+            data_source="Demo dataset",
+            snapshot={"source_label": "test", "procurement_catalog": brick_offers},
+        )
+        allocations = result["selected_strategy_plan"]["allocations"]
+        assert len(allocations) == 1
+        return allocations[0]["supplier_name"]
+
+    assert _selected_supplier("cheapest") == "Cheapest Brick"
+    assert _selected_supplier("fastest") == "Fastest Brick"
+    assert _selected_supplier("highest_quality") == "Quality Brick"
+
+
+def test_parse_complex_procurement_request_enriches_search_terms_for_bulk_brick_request():
+    parsed = parse_complex_procurement_request(
+        "хочу фуру кирпичей из 10000 штук для фасада в Амурскую область",
+        {"category": "brick", "region": "Амурская область"},
+    )
+    assert parsed.items
+    terms = parsed.items[0].optional_properties.get("search_terms", [])
+    normalized = {str(term).lower() for term in terms}
+    assert "фура" in normalized
+    assert "brick" in normalized
+    assert "кирпич" in normalized
+    assert parsed.items[0].optional_properties.get("request_region") == "Амурская область"
+
+
+def test_run_procurement_recommendation_prefers_region_and_quantity_fit_when_offers_are_close():
+    offers = normalize_supplier_offers(
+        pd.DataFrame(
+            {
+                "supplier_inn": ["7705000001", "7705000002", "7705000003"],
+                "supplier_name": ["Remote Brick", "Local Brick", "Small Brick"],
+                "product_name": ["Кирпич керамический", "Кирпич керамический", "Кирпич керамический"],
+                "description": [
+                    "Поставка кирпича из другого региона",
+                    "Поставка кирпича по Амурской области",
+                    "Поставка кирпича небольшой партией по Амурской области",
+                ],
+                "material": ["керамика", "керамика", "керамика"],
+                "category": ["brick", "brick", "brick"],
+                "unit": ["шт", "шт", "шт"],
+                "price_per_unit": [18.0, 18.1, 17.9],
+                "available_quantity": [20000, 20000, 2000],
+                "quality_score": [0.75, 0.75, 0.75],
+                "quality_label": ["medium", "medium", "medium"],
+                "lead_days": [5, 5, 5],
+                "region": ["Хабаровский край", "Амурская область", "Амурская область"],
+            }
+        )
+    )
+
+    result = run_procurement_recommendation(
+        request_text="хочу фуру кирпичей из 10000 штук",
+        filters={
+            "strategy": "balanced",
+            "allow_split": False,
+            "region": "Амурская область",
+            "matching_mode": "mixed",
+            "category": "brick",
+        },
+        data_source="Demo dataset",
+        snapshot={"source_label": "test", "procurement_catalog": offers},
+    )
+
+    allocations = result["selected_strategy_plan"]["allocations"]
+    assert len(allocations) == 1
+    assert allocations[0]["supplier_name"] == "Local Brick"
+
+
 def test_service_offer_active_flag_excludes_inactive_offers_from_active_listing(tmp_path: Path):
     db_path = tmp_path / "operational.sqlite3"
     init_operational_db(db_path)

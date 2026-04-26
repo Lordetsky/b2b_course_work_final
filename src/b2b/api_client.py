@@ -258,6 +258,10 @@ def copilot_query_live(
     matching_mode: str = "mixed",
     top_k: int = 10,
     allow_split: bool = True,
+    category: str | None = None,
+    region: str | None = None,
+    budget: float | None = None,
+    deadline_days: float | None = None,
     client: httpx.Client | None = None,
 ) -> dict:
     return _request(
@@ -271,6 +275,10 @@ def copilot_query_live(
             "matching_mode": matching_mode,
             "top_k": top_k,
             "allow_split": allow_split,
+            "category": category,
+            "region": region,
+            "budget": budget,
+            "deadline_days": deadline_days,
         },
         client=client,
     )

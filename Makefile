@@ -14,6 +14,10 @@ endif
 
 VENV ?= .venv
 COMPOSE ?= docker compose
+BACKEND_HOST ?= $(or $(B2B_BACKEND_HOST),127.0.0.1)
+BACKEND_PORT ?= $(or $(B2B_BACKEND_PORT),8000)
+FRONTEND_HOST ?= $(or $(B2B_FRONTEND_HOST),127.0.0.1)
+FRONTEND_PORT ?= $(or $(B2B_FRONTEND_PORT),8501)
 
 .PHONY: help install install-dev install-ml prepare lock sync \
         dev dev-backend dev-frontend \
@@ -47,10 +51,10 @@ sync:
 	uv sync --frozen
 
 dev-backend:
-	$(VENV_BIN)/uvicorn app_backend:app --reload --host 127.0.0.1 --port 8000
+	PYTHONPATH=src B2B_BACKEND_HOST=$(BACKEND_HOST) B2B_BACKEND_PORT=$(BACKEND_PORT) $(VENV_BIN)/uvicorn app_backend:app --reload --host $(BACKEND_HOST) --port $(BACKEND_PORT)
 
 dev-frontend:
-	$(VENV_BIN)/streamlit run app_unified.py
+	PYTHONPATH=src B2B_FRONTEND_HOST=$(FRONTEND_HOST) B2B_FRONTEND_PORT=$(FRONTEND_PORT) B2B_LOCAL_BACKEND_URL=http://$(BACKEND_HOST):$(BACKEND_PORT) $(VENV_BIN)/streamlit run app_unified.py --server.address $(FRONTEND_HOST) --server.port $(FRONTEND_PORT)
 
 ifeq ($(OS),Windows_NT)
 dev:

@@ -12,7 +12,7 @@ services:
     expose:
       - "8000"
     ports:
-      - "127.0.0.1:8000:8000"
+      - "${B2B_BACKEND_BIND_HOST:-127.0.0.1}:${B2B_BACKEND_PORT:-8000}:8000"
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
@@ -41,7 +41,7 @@ services:
     expose:
       - "8501"
     ports:
-      - "127.0.0.1:8501:8501"
+      - "${B2B_FRONTEND_BIND_HOST:-127.0.0.1}:${B2B_FRONTEND_PORT:-8501}:8501"
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs

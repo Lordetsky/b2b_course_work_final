@@ -19,32 +19,32 @@ def render_ai_strategy(user: dict) -> None:
     section_header(
         "",
         "AI Procurement Copilot",
-        "Понимает свободный запрос, ищет офферы и считает оптимальную стратегию.",
+        "Parses a free-form request, searches offers, and builds an optimized sourcing strategy.",
     )
     st.caption(
-        "Можно писать как конкретную позицию, так и широкую задачу. "
-        "Если запрос проектный или слишком общий, copilot сначала задаст уточняющие вопросы и только потом будет считать точный split."
+        "You can write either a concrete item request or a broader project need. "
+        "If the request is still too broad, the copilot will ask clarifying questions before calculating the final allocation."
     )
-    with st.expander("Примеры запросов"):
-        st.write("- Нужны листы из нержавейки, 3000 кг, доставка в Москву, важны цена и логистика.")
-        st.write("- Нужно построить детскую площадку из металлических прутьев и труб, Москва, срок до 20 дней.")
-        st.write("- Нужен каркас и ограждение для детской площадки, часть может быть базового качества.")
+    with st.expander("Example requests"):
+        st.write("- Need stainless steel sheets, 3000 kg, delivery to Moscow, price and logistics matter.")
+        st.write("- Need to build a playground from metal rods and tubes, Moscow, deadline within 20 days.")
+        st.write("- Need a frame and fencing for a playground, some parts may be basic quality.")
 
     default_buyer_inn = user.get("inn", "") or "7700000000"
     with st.form("ai_strategy_form"):
         query_text = st.text_area(
-            "Опиши закупку своими словами",
+            "Describe the procurement in your own words",
             height=140,
-            placeholder="Например: Нужны листы из нержавейки, 3000 кг, часть может быть базового качества, доставка в Москву, важны цена и логистика",
+            placeholder="For example: Need stainless steel sheets, 3000 kg, some items may be basic quality, delivery to Moscow, price and logistics matter",
         )
         c1, c2, c3 = st.columns(3)
         with c1:
-            buyer_inn = st.text_input("ИНН заказчика", value=default_buyer_inn)
+            buyer_inn = st.text_input("Buyer tax ID", value=default_buyer_inn)
         with c2:
-            quantity_override = st.number_input("Если хочешь, задай объём явно", min_value=0.0, value=0.0, step=10.0)
+            quantity_override = st.number_input("Optional quantity override", min_value=0.0, value=0.0, step=10.0)
         with c3:
-            quality_override = st.selectbox("Минимальное качество", ["", "low", "medium", "high"], index=0)
-        submitted = st.form_submit_button("Построить стратегию", type="primary", use_container_width=True)
+            quality_override = st.selectbox("Minimum quality", ["", "low", "medium", "high"], index=0)
+        submitted = st.form_submit_button("Build strategy", type="primary", use_container_width=True)
 
     if not submitted:
         return
@@ -57,7 +57,7 @@ def render_ai_strategy(user: dict) -> None:
             quality_threshold=quality_override or None,
         )
     except APIError as exc:
-        st.error(f"Backend недоступен: {exc}")
+        st.error(f"Backend is unavailable: {exc}")
         return
 
     if isinstance(result.get("candidates"), list):
@@ -70,7 +70,7 @@ def render_ai_strategy(user: dict) -> None:
         if result.get("assistant_message"):
             glass_card(safe_multiline_html(result["assistant_message"]), trusted_html=True)
         if result.get("clarification_questions"):
-            st.markdown("### Что нужно уточнить")
+            st.markdown("### Clarifications needed")
             for question in result["clarification_questions"]:
                 st.write(f"- {question}")
         return
@@ -81,61 +81,61 @@ def render_ai_strategy(user: dict) -> None:
     strategy_variants = result.get("strategy_variants", pd.DataFrame())
 
     if result.get("status") == "clarification_needed":
-        st.warning("Запрос слишком широкий или проектный. Ниже черновое понимание и вопросы для уточнения.")
+        st.warning("The request is still too broad or project-level. Below is a draft interpretation and the clarifying questions.")
         glass_card(safe_multiline_html(result["assistant_message"]), trusted_html=True)
-        st.markdown("### Что нужно уточнить")
+        st.markdown("### Clarifications needed")
         for question in result.get("clarification_questions", []):
             st.write(f"- {question}")
     else:
         glass_card(safe_multiline_html(result["assistant_message"]), trusted_html=True)
 
-    st.markdown("### Что система уже поняла")
+    st.markdown("### What the system already understood")
     c1, c2 = st.columns(2)
     with c1:
-        st.write(f"Тип запроса: {', '.join(request.get('product_types', [])) or 'не определён'}")
-        st.write(f"Материалы: {', '.join(request.get('materials', [])) or 'не найдены'}")
-        st.write(f"Объём: {request.get('quantity')} {request.get('unit') or ''}")
-        st.write(f"Качество: {request.get('quality_threshold')}")
+        st.write(f"Request type: {', '.join(request.get('product_types', [])) or 'not detected'}")
+        st.write(f"Materials: {', '.join(request.get('materials', [])) or 'not found'}")
+        st.write(f"Quantity: {request.get('quantity')} {request.get('unit') or ''}")
+        st.write(f"Quality: {request.get('quality_threshold')}")
     with c2:
-        st.write(f"Регион доставки: {request.get('delivery_region') or 'не указан'}")
-        st.write(f"Срочность / дедлайн: {request.get('max_lead_days') or 'не указаны'}")
-        st.write(f"Приоритеты: {', '.join(request.get('priorities', [])) or 'не указаны'}")
-        st.write(f"Уверенность парсинга: {request.get('confidence')}")
+        st.write(f"Delivery region: {request.get('delivery_region') or 'not specified'}")
+        st.write(f"Urgency / deadline: {request.get('max_lead_days') or 'not specified'}")
+        st.write(f"Priorities: {', '.join(request.get('priorities', [])) or 'not specified'}")
+        st.write(f"Parsing confidence: {request.get('confidence')}")
     if request.get("assumed_defaults"):
-        st.info("Черновые допущения для предварительного расчёта: " + ", ".join(request["assumed_defaults"]))
-    with st.expander("Показать технический JSON"):
+        st.info("Draft assumptions used for the preliminary calculation: " + ", ".join(request["assumed_defaults"]))
+    with st.expander("Show technical JSON"):
         st.json(request)
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Офферов-кандидатов", f"{len(comparison):,}")
-    c2.metric("Активных поставщиков", optimization.get("totals", {}).get("num_active_suppliers", "—"))
+    c1.metric("Candidate offers", f"{len(comparison):,}")
+    c2.metric("Active suppliers", optimization.get("totals", {}).get("num_active_suppliers", "—"))
     weighted_quality = optimization.get("totals", {}).get("weighted_quality")
-    c3.metric("Оценка качества", f"{weighted_quality:.1%}" if weighted_quality is not None else "—")
+    c3.metric("Quality score", f"{weighted_quality:.1%}" if weighted_quality is not None else "—")
     total_cost = optimization.get("totals", {}).get("estimated_total_cost")
-    c4.metric("Оценка стоимости", f"{total_cost:,.0f} ₽" if total_cost is not None else "—")
+    c4.metric("Cost estimate", f"{total_cost:,.0f} ₽" if total_cost is not None else "—")
 
-    st.markdown("### Сравнение кандидатов")
+    st.markdown("### Candidate comparison")
     if comparison.empty:
-        st.info("Пока нет таблицы кандидатов: сначала нужно уточнить запрос или пополнить каталог.")
+        st.info("No candidate table yet. Clarify the request or expand the catalog first.")
     else:
         st.dataframe(comparison.head(20), use_container_width=True)
 
     if "error" in optimization:
-        st.warning("Точный split пока не посчитан.")
+        st.warning("The exact allocation has not been calculated yet.")
         glass_card(safe_multiline_html(optimization["error"]), trusted_html=True)
     else:
         totals = optimization.get("totals", {})
-        st.markdown("### Стоимость и KPI")
+        st.markdown("### Cost and KPI")
         k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Товары", f"{totals.get('estimated_goods_cost', 0):,.0f} ₽")
-        k2.metric("Логистика", f"{totals.get('estimated_logistics_cost', 0):,.0f} ₽")
-        k3.metric("Итого", f"{totals.get('estimated_total_cost', 0):,.0f} ₽")
-        k4.metric("Средний срок", f"{totals.get('weighted_lead_days', 0):.1f} дн.")
+        k1.metric("Goods", f"{totals.get('estimated_goods_cost', 0):,.0f} ₽")
+        k2.metric("Logistics", f"{totals.get('estimated_logistics_cost', 0):,.0f} ₽")
+        k3.metric("Total", f"{totals.get('estimated_total_cost', 0):,.0f} ₽")
+        k4.metric("Average lead time", f"{totals.get('weighted_lead_days', 0):.1f} days")
 
-        st.markdown("### Оптимальная стратегия")
+        st.markdown("### Optimal strategy")
         strategy = optimization.get("strategy", [])
         if not strategy:
-            st.info("Стратегия пока не построена. Сначала уточним вводные.")
+            st.info("The strategy is not ready yet. Clarify the inputs first.")
         else:
             cards = st.columns(min(len(strategy), 4) or 1)
             for idx, supplier in enumerate(strategy):
@@ -157,19 +157,19 @@ def render_ai_strategy(user: dict) -> None:
                     )
 
         if isinstance(strategy_variants, pd.DataFrame) and not strategy_variants.empty:
-            st.markdown("### Сравнение стратегий")
+            st.markdown("### Strategy comparison")
             variant_view = strategy_variants.copy()
             rename_map = {
-                "variant_label": "Сценарий",
-                "status_label": "Статус",
-                "estimated_goods_cost": "Товары, ₽",
-                "estimated_logistics_cost": "Логистика, ₽",
-                "estimated_total_cost": "Итого, ₽",
-                "weighted_quality": "Качество",
-                "weighted_lead_days": "Срок, дн.",
-                "num_active_suppliers": "Поставщики",
-                "top_product_name": "Основной оффер",
-                "delta_vs_balanced_cost": "Δ к базовому, ₽",
+                "variant_label": "Scenario",
+                "status_label": "Status",
+                "estimated_goods_cost": "Goods, ₽",
+                "estimated_logistics_cost": "Logistics, ₽",
+                "estimated_total_cost": "Total, ₽",
+                "weighted_quality": "Quality",
+                "weighted_lead_days": "Lead time, days",
+                "num_active_suppliers": "Suppliers",
+                "top_product_name": "Primary offer",
+                "delta_vs_balanced_cost": "Δ vs balanced, ₽",
             }
             variant_view["weighted_quality"] = variant_view["weighted_quality"].map(
                 lambda x: f"{x:.1%}" if pd.notna(x) else "—"
@@ -201,7 +201,7 @@ def render_ai_strategy(user: dict) -> None:
                 use_container_width=True,
             )
 
-        st.markdown("### Объяснение стратегии")
+        st.markdown("### Strategy explanation")
         glass_card(safe_multiline_html(result["explanation"]), trusted_html=True)
 
     if is_buyer(user["role"]):
@@ -226,4 +226,4 @@ def render_ai_strategy(user: dict) -> None:
                 status="ai_strategy_built",
             )
         except APIError as exc:
-            st.warning(f"Запрос построен, но не удалось сохранить историю: {exc}")
+            st.warning(f"The request was processed, but the history could not be saved: {exc}")

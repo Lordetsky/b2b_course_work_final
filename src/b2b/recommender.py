@@ -314,13 +314,29 @@ class MarkerTextRecommender:
 
 
 class MarkerHybridRecommender:
-    def __init__(self, text_model, collaborative_model, popularity_model, alpha: float = 0.45, beta: float = 0.4, gamma: float = 0.15):
+    def __init__(
+        self,
+        text_model,
+        collaborative_model,
+        popularity_model,
+        alpha: float = 0.72,
+        beta: float = 0.20,
+        gamma: float = 0.08,
+        filter_seen_collaborative: bool = False,
+        secondary_text_model=None,
+        delta: float = 0.0,
+        exact_weights: bool = False,
+    ):
         self.text_model = text_model
         self.collaborative_model = collaborative_model
         self.popularity_model = popularity_model
         self.alpha = alpha
         self.beta = beta
         self.gamma = gamma
+        self.filter_seen_collaborative = filter_seen_collaborative
+        self.secondary_text_model = secondary_text_model
+        self.delta = delta
+        self.exact_weights = exact_weights
         self.supplier_meta = {}
         self.min_text_gate = 0.08
         self.min_collab_gate = 0.35
@@ -348,62 +364,89 @@ class MarkerHybridRecommender:
 
     def recommend(self, query_row: dict | pd.Series, query_text: str, buyer_id: str, top_k: int = 10) -> pd.DataFrame:
         text_recs, text_neighbors = self.text_model.recommend_from_text(query_text, top_k=top_k * 5, top_k_neighbors=50)
+        secondary_text_recs = pd.DataFrame(columns=["supplier_id", "score"])
+        if self.secondary_text_model is not None and self.delta > 0:
+            secondary_text_recs, _ = self.secondary_text_model.recommend_from_text(
+                query_text,
+                top_k=top_k * 5,
+                top_k_neighbors=50,
+            )
         pop_recs = self.popularity_model.recommend(query_row, top_k=top_k * 5)
 
-        collab_df = self.collaborative_model.recommend_for_buyer(str(buyer_id), top_k=top_k * 5, filter_seen=True)
+        collab_df = self.collaborative_model.recommend_for_buyer(
+            str(buyer_id),
+            top_k=top_k * 5,
+            filter_seen=self.filter_seen_collaborative,
+        )
         if "supplier_inn" in collab_df.columns:
             collab_df = collab_df.rename(columns={"supplier_inn": "supplier_id", "seen_in_train": "collab_seen_in_train"})
 
         text_scores = self._normalize_scores(text_recs[["supplier_id", "score"]] if not text_recs.empty else pd.DataFrame(columns=["supplier_id", "score"]), "score")
+        secondary_text_scores = self._normalize_scores(
+            secondary_text_recs[["supplier_id", "score"]]
+            if not secondary_text_recs.empty
+            else pd.DataFrame(columns=["supplier_id", "score"]),
+            "score",
+        )
         pop_scores = self._normalize_scores(pop_recs[["supplier_id", "score"]] if not pop_recs.empty else pd.DataFrame(columns=["supplier_id", "score"]), "score")
         collab_scores = self._normalize_scores(collab_df[["supplier_id", "score"]] if not collab_df.empty else pd.DataFrame(columns=["supplier_id", "score"]), "score")
 
         text_positive = {supplier_id for supplier_id, score in text_scores.items() if score >= self.min_text_gate}
+        secondary_text_positive = {
+            supplier_id for supplier_id, score in secondary_text_scores.items() if score >= self.min_text_gate
+        }
         strong_collab = {supplier_id for supplier_id, score in collab_scores.items() if score >= self.min_collab_gate}
         fallback_text = set(text_scores.keys())
-        suppliers = sorted(text_positive | strong_collab | fallback_text)
+        fallback_secondary_text = set(secondary_text_scores.keys())
+        suppliers = sorted(text_positive | secondary_text_positive | strong_collab | fallback_text | fallback_secondary_text)
 
         if not suppliers:
-            suppliers = sorted(set(text_scores) | set(collab_scores) | set(pop_scores))
+            suppliers = sorted(set(text_scores) | set(secondary_text_scores) | set(collab_scores) | set(pop_scores))
 
         active_collab = any(collab_scores.get(supplier_id, 0.0) > 0 for supplier_id in suppliers)
         active_pop = any(pop_scores.get(supplier_id, 0.0) > 0 for supplier_id in suppliers)
         active_text = any(text_scores.get(supplier_id, 0.0) > 0 for supplier_id in suppliers)
+        active_secondary_text = any(secondary_text_scores.get(supplier_id, 0.0) > 0 for supplier_id in suppliers)
 
         weight_text = self.alpha if active_text else 0.0
+        weight_secondary_text = self.delta if active_secondary_text else 0.0
         weight_collab = self.beta if active_collab else 0.0
         weight_pop = self.gamma if active_pop else 0.0
 
-        if active_text and not active_collab:
+        if not self.exact_weights and active_text and not active_collab:
             weight_text = max(weight_text, 0.90)
             weight_pop = min(weight_pop, 0.10)
-        elif active_text and active_collab:
+        elif not self.exact_weights and active_text and active_collab:
             weight_text = max(weight_text, 0.72)
             weight_collab = min(max(weight_collab, 0.20), 0.28)
             weight_pop = min(weight_pop, 0.08)
 
-        weight_sum = weight_text + weight_collab + weight_pop
+        weight_sum = weight_text + weight_secondary_text + weight_collab + weight_pop
         if weight_sum <= 0:
-            weight_text, weight_collab, weight_pop = 1.0, 0.0, 0.0
+            weight_text, weight_secondary_text, weight_collab, weight_pop = 1.0, 0.0, 0.0, 0.0
             weight_sum = 1.0
         weight_text /= weight_sum
+        weight_secondary_text /= weight_sum
         weight_collab /= weight_sum
         weight_pop /= weight_sum
 
         rows = []
         for supplier_id in suppliers:
             text_score = text_scores.get(supplier_id, 0.0)
+            secondary_text_score = secondary_text_scores.get(supplier_id, 0.0)
             collab_score = collab_scores.get(supplier_id, 0.0)
             pop_score = pop_scores.get(supplier_id, 0.0)
-            gated_pop = pop_score if text_score > 0 or collab_score >= self.min_collab_gate else 0.0
+            max_text_score = max(text_score, secondary_text_score)
+            gated_pop = pop_score if max_text_score > 0 or collab_score >= self.min_collab_gate else 0.0
             score = (
                 weight_text * text_score
+                + weight_secondary_text * secondary_text_score
                 + weight_collab * collab_score
                 + weight_pop * gated_pop
             )
-            if text_score > 0 and collab_score > 0:
-                score += 0.08 * min(text_score, collab_score)
-            if text_score == 0 and collab_score < self.min_collab_gate:
+            if max_text_score > 0 and collab_score > 0:
+                score += 0.08 * min(max_text_score, collab_score)
+            if max_text_score == 0 and collab_score < self.min_collab_gate:
                 continue
 
             text_examples = ""
@@ -415,12 +458,14 @@ class MarkerHybridRecommender:
                 "supplier_name": self.supplier_meta.get(str(supplier_id), ""),
                 "score": score,
                 "text_score": text_score,
+                "secondary_text_score": secondary_text_score,
                 "collaborative_score": collab_score,
                 "popularity_score": gated_pop,
                 "explanation": (
                     f"text similar purchases: {text_examples or 'n/a'}; "
-                    f"text={text_score:.3f}, collab={collab_score:.3f}, popularity={gated_pop:.3f}; "
-                    f"weights=({weight_text:.2f},{weight_collab:.2f},{weight_pop:.2f})"
+                    f"bm25={text_score:.3f}, tfidf={secondary_text_score:.3f}, "
+                    f"collab={collab_score:.3f}, popularity={gated_pop:.3f}; "
+                    f"weights=({weight_text:.2f},{weight_secondary_text:.2f},{weight_collab:.2f},{weight_pop:.2f})"
                 ),
             })
 

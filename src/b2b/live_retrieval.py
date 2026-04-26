@@ -112,26 +112,52 @@ class LiveSupplierRetrievalService:
         region: str | None = None,
         top_k: int = 10,
     ) -> pd.DataFrame:
+        def _match_mask(series: pd.Series, needle: str) -> pd.Series:
+            normalized = series.fillna("").astype(str).map(normalize_text)
+            return normalized.ne("") & normalized.map(lambda value: needle in value or value == needle)
+
         base = self.search(query, top_k=max(top_k * 5, 50))
         if base.empty:
             self._ensure_index()
             base = self.offers_df.copy()
             base["retrieval_score"] = 0.0
+        full_space = self.offers_df.copy()
+        if "retrieval_score" not in full_space.columns:
+            full_space["retrieval_score"] = 0.0
 
         category_norm = normalize_text(category)
         region_norm = normalize_text(region)
 
+        category_candidates = base
         if category_norm:
-            base = base[
-                base["category"].fillna("").astype(str).map(normalize_text).map(
-                    lambda value: category_norm in value or value in category_norm
+            category_candidates = base[_match_mask(base["category"], category_norm)].copy()
+            if category_candidates.empty and "offer_title" in base.columns:
+                title_mask = _match_mask(base["offer_title"], category_norm)
+                desc_mask = _match_mask(base.get("offer_description", pd.Series("", index=base.index)), category_norm)
+                category_candidates = base[title_mask | desc_mask].copy()
+            if category_candidates.empty:
+                category_candidates = full_space[_match_mask(full_space["category"], category_norm)].copy()
+            if category_candidates.empty and "offer_title" in full_space.columns:
+                title_mask = _match_mask(full_space["offer_title"], category_norm)
+                desc_mask = _match_mask(
+                    full_space.get("offer_description", pd.Series("", index=full_space.index)),
+                    category_norm,
                 )
-            ].copy()
-        if region_norm:
-            base = base[
-                base["region"].fillna("").astype(str).map(normalize_text).map(
-                    lambda value: region_norm in value or value in region_norm
-                )
-            ].copy()
+                category_candidates = full_space[title_mask | desc_mask].copy()
 
-        return base.sort_values(["retrieval_score", "last_seen_at"], ascending=[False, False]).head(top_k).reset_index(drop=True)
+        region_candidates = category_candidates
+        if region_norm:
+            region_candidates = category_candidates[_match_mask(category_candidates["region"], region_norm)].copy()
+            if region_candidates.empty:
+                region_only = base[_match_mask(base["region"], region_norm)].copy()
+                if not category_candidates.empty:
+                    return category_candidates.sort_values(
+                        ["retrieval_score", "last_seen_at"], ascending=[False, False]
+                    ).head(top_k).reset_index(drop=True)
+                if not region_only.empty:
+                    return region_only.sort_values(
+                        ["retrieval_score", "last_seen_at"], ascending=[False, False]
+                    ).head(top_k).reset_index(drop=True)
+
+        final = region_candidates if not region_candidates.empty else category_candidates if not category_candidates.empty else base
+        return final.sort_values(["retrieval_score", "last_seen_at"], ascending=[False, False]).head(top_k).reset_index(drop=True)

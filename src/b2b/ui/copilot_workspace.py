@@ -5,7 +5,7 @@ import streamlit as st
 
 from b2b import api_client
 from b2b.api_client import APIError
-from b2b.copilot_service import MAX_REQUEST_TEXT_LENGTH
+from b2b.copilot_service import MAX_REQUEST_TEXT_LENGTH, run_procurement_recommendation
 from b2b.formatting import (
     confidence_badge,
     format_bool_flag,
@@ -24,6 +24,7 @@ from b2b.ui.shared import (
     copilot_mode_profile,
     current_uploaded_marker_path,
     get_copilot_snapshot,
+    get_operational_summary,
     init_copilot_state,
     material_properties_text,
     normalize_offers_for_ui,
@@ -34,29 +35,73 @@ from b2b.ui.shared import (
 from b2b.ui_components import section_header
 
 
+def _apply_pending_copilot_autofill() -> None:
+    pending = st.session_state.pop("copilot_pending_autofill", None)
+    if not pending:
+        return
+    if pending.get("region"):
+        st.session_state["copilot_region"] = str(pending["region"])
+    if pending.get("budget") is not None:
+        st.session_state["copilot_budget"] = float(pending["budget"] or 0.0)
+    if pending.get("deadline") is not None:
+        st.session_state["copilot_deadline_days"] = float(pending["deadline"] or 0.0)
+
+
+def _optional_override(value: object, auto_value: object) -> object | None:
+    if value in [None, "", 0, 0.0]:
+        return None
+    if auto_value not in [None, ""]:
+        try:
+            if float(value) == float(auto_value):
+                return None
+        except (TypeError, ValueError):
+            if str(value).strip() == str(auto_value).strip():
+                return None
+    return value
+
+
+def _fill_missing_extracted_fields(result: dict, *, budget: object = None, deadline: object = None) -> dict:
+    parsed = result.get("parsed_request")
+    if not isinstance(parsed, dict):
+        return result
+    if parsed.get("budget") in [None, ""] and budget not in [None, "", 0, 0.0]:
+        parsed["budget"] = float(budget)
+    if parsed.get("deadline") in [None, ""] and deadline not in [None, "", 0, 0.0]:
+        parsed["deadline"] = int(float(deadline))
+    return result
+
+
 def render_copilot_workspace(user: dict) -> None:
     init_copilot_state()
+    _apply_pending_copilot_autofill()
     snapshot = get_copilot_snapshot()
     offers_ui = normalize_offers_for_ui(snapshot)
     source_label = snapshot.get("source_label", DATA_SOURCE_DEMO)
     user_mode = st.session_state.get("copilot_user_mode", "Guest")
     profile = copilot_mode_profile(user_mode, user)
 
-    section_header("", "B2B Procurement Copilot", "Структурированный workspace для сложных B2B закупок.")
+    section_header("", "B2B Procurement Copilot", "Structured workspace for complex B2B procurement.")
     st.markdown(
-        "Опиши сложную закупочную задачу естественным языком, а сервис разобьёт её на позиции, "
-        "подберёт поставщиков, предложит стратегию закупки и объяснит риски."
+        "Describe a complex procurement task in natural language. The service will break it into line items, "
+        "rank suppliers, propose a sourcing strategy, and explain the key risks."
     )
 
     top_1, top_2, top_3, top_4 = st.columns(4)
-    top_1.metric("Data source", source_label)
+    with top_1:
+        st.markdown(
+            f"""
+            <div class="hero-metric-card">
+              <div class="hero-metric-label">Data source</div>
+              <div class="hero-metric-value">{source_label}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
     top_2.metric("Offers loaded", f"{len(offers_ui):,}")
     if source_label == DATA_SOURCE_OPERATIONAL:
-        try:
-            live_summary = api_client.operational_summary()
-        except APIError:
-            live_summary = {}
-        top_3.metric("Operational suppliers", f"{live_summary.get('suppliers', 0):,}")
+        live_summary = get_operational_summary()
+        supplier_count = int(live_summary.get("active_offer_suppliers") or live_summary.get("suppliers", 0) or 0)
+        top_3.metric("Suppliers with offers", f"{supplier_count:,}")
         top_4.metric("Active offers", f"{live_summary.get('active_offers', 0):,}")
     else:
         top_3.metric("User mode", user_mode)
@@ -64,12 +109,12 @@ def render_copilot_workspace(user: dict) -> None:
 
     tab_copilot, tab_strategy, tab_offers, tab_workspace, tab_ingestion, tab_metrics = st.tabs(
         [
-            "Закупочный запрос",
-            "Сравнение стратегий",
-            "Предложения поставщиков",
-            "Мой кабинет",
-            "Обновление данных",
-            "Справка по моделям",
+            "Procurement request",
+            "Strategy comparison",
+            "Supplier offers",
+            "My workspace",
+            "Data refresh",
+            "Model guide",
         ]
     )
 
@@ -95,13 +140,13 @@ def render_copilot_workspace(user: dict) -> None:
 def _render_copilot_query_tab(user_mode: str, profile: dict, offers_ui: pd.DataFrame) -> None:
     c1, c2 = st.columns(2)
     with c1:
-        st.selectbox("Источник данных", COPILOT_SOURCE_OPTIONS, key="copilot_source")
+        st.selectbox("Data source", COPILOT_SOURCE_OPTIONS, key="copilot_source")
     with c2:
-        st.selectbox("Режим пользователя", COPILOT_USER_MODES, key="copilot_user_mode")
+        st.selectbox("User mode", COPILOT_USER_MODES, key="copilot_user_mode")
 
     if st.session_state["copilot_source"] == DATA_SOURCE_UPLOADED:
         uploaded = st.file_uploader(
-            "Marker export / файл с офферами",
+            "Marker export / offers file",
             type=["csv", "tsv", "xlsx", "xls", "xlsm"],
             key="copilot_workspace_upload",
         )
@@ -117,61 +162,73 @@ def _render_copilot_query_tab(user_mode: str, profile: dict, offers_ui: pd.DataF
     regions = [""] + sorted(
         x for x in offers_ui.get("region", pd.Series(dtype=str)).fillna("").astype(str).unique().tolist() if x
     )[:200]
+    autofill = st.session_state.get("copilot_extracted_fields", {})
+    extracted_region = str(autofill.get("region") or st.session_state.get("copilot_region") or "").strip()
+    if extracted_region and extracted_region not in regions:
+        regions.append(extracted_region)
+        regions = [""] + sorted(x for x in regions if x)
 
     with st.form("copilot_workspace_form"):
         request_text = st.text_area(
-            "Опиши закупочную потребность",
+            "Describe the procurement need",
             height=150,
             max_chars=MAX_REQUEST_TEXT_LENGTH,
             placeholder=(
-                "Хочу построить жилой комплекс. Нужна арматура 100 тонн и кирпичи 500 000 штук. "
-                "300 000 кирпичей можно взять бюджетные для внутренних стен, "
-                "200 000 нужны качественные морозостойкие для фасада."
+                "I want to build a residential complex. I need 100 tons of rebar and 500,000 bricks. "
+                "300,000 bricks can be lower-cost for internal walls, "
+                "200,000 must be frost-resistant, higher-quality bricks for the facade."
             ),
-            help=f"Максимальная длина: {MAX_REQUEST_TEXT_LENGTH} символов (ReDoS guard).",
+            help=f"Maximum length: {MAX_REQUEST_TEXT_LENGTH} characters.",
         )
         f1, f2, f3 = st.columns(3)
         with f1:
-            category = st.selectbox("Категория", categories, key="copilot_category")
-            region = st.selectbox("Регион", regions, key="copilot_region")
+            category = st.selectbox("Category", categories, key="copilot_category")
+            region = st.selectbox("Region", regions, key="copilot_region")
         with f2:
-            budget = st.number_input("Бюджет, ₽", min_value=0.0, value=0.0, step=100000.0)
-            deadline_days = st.number_input("Дедлайн, дней", min_value=0.0, value=0.0, step=1.0)
+            budget = st.number_input("Budget, ₽", min_value=0.0, value=0.0, step=100000.0, key="copilot_budget")
+            deadline_days = st.number_input(
+                "Deadline, days",
+                min_value=0.0,
+                value=0.0,
+                step=1.0,
+                key="copilot_deadline_days",
+            )
         with f3:
             priority = st.selectbox(
-                "Предпочтительная стратегия",
+                "Preferred strategy",
                 ["balanced", "cheapest", "fastest", "highest_quality", "split_strategy"],
                 format_func=lambda value: {
-                    "balanced": "Balanced / Сбалансированная стратегия",
-                    "cheapest": "Cheapest / Минимальная цена",
-                    "fastest": "Fastest / Самая быстрая доставка",
-                    "highest_quality": "Highest quality / Максимальное качество",
-                    "split_strategy": "Split strategy / Разделить закупку",
+                    "balanced": "Balanced",
+                    "cheapest": "Lowest total cost",
+                    "fastest": "Fastest delivery",
+                    "highest_quality": "Highest quality",
+                    "split_strategy": "Split across suppliers",
                 }[value],
             )
             matching_mode = st.selectbox(
-                "Принцип подбора поставщиков",
+                "Supplier matching mode",
                 ["mixed", "semantic", "keyword", "history", "popular"],
                 format_func=lambda value: {
-                    "mixed": "Смешанный подбор: текст + история",
-                    "semantic": "По смысловому совпадению с запросом",
-                    "keyword": "По ключевым словам и описанию",
-                    "history": "По похожим закупкам других заказчиков",
-                    "popular": "Популярные поставщики",
+                    "mixed": "Mixed ranking: text plus history",
+                    "semantic": "Semantic matching",
+                    "keyword": "Keyword matching",
+                    "history": "Historical analogs",
+                    "popular": "Popular suppliers",
                 }[value],
             )
-        allow_split = st.radio("Разрешить split-стратегию", ["yes", "no"], horizontal=True)
-        submitted = st.form_submit_button("Построить план закупки", type="primary", use_container_width=True)
+        allow_split = st.radio("Allow split strategy if needed", ["yes", "no"], horizontal=True)
+        submitted = st.form_submit_button("Build procurement plan", type="primary", use_container_width=True)
 
     if submitted:
         if st.session_state["copilot_source"] == DATA_SOURCE_UPLOADED and current_uploaded_marker_path() is None:
-            st.warning("Сначала загрузи Marker export, затем запускай recommendation.")
+            st.warning("Upload a Marker export first, then run the recommendation.")
         else:
+            last_auto = st.session_state.get("copilot_extracted_fields", {})
             filters = {
                 "category": category,
-                "region": region,
-                "budget": budget or None,
-                "deadline_days": deadline_days or None,
+                "region": _optional_override(region, last_auto.get("region")),
+                "budget": _optional_override(budget, last_auto.get("budget")),
+                "deadline_days": _optional_override(deadline_days, last_auto.get("deadline")),
                 "priority": priority,
                 "allow_split_strategy": allow_split == "yes",
                 "matching_mode": matching_mode,
@@ -184,19 +241,64 @@ def _render_copilot_query_tab(user_mode: str, profile: dict, offers_ui: pd.DataF
                     strategy=filters["priority"],
                     matching_mode=filters["matching_mode"],
                     allow_split=filters["allow_split_strategy"],
+                    category=filters["category"] or None,
+                    region=filters["region"] or None,
+                    budget=filters["budget"],
+                    deadline_days=filters["deadline_days"],
                 )
-                st.session_state["copilot_result"] = response.get("recommendation", response)
+                result = response.get("recommendation", response)
+                result = _fill_missing_extracted_fields(
+                    result,
+                    budget=budget,
+                    deadline=deadline_days,
+                )
+                st.session_state["copilot_result"] = result
+                parsed = result.get("parsed_request", {})
+                extracted = {
+                    "region": parsed.get("region"),
+                    "budget": parsed.get("budget"),
+                    "deadline": parsed.get("deadline"),
+                }
+                st.session_state["copilot_extracted_fields"] = extracted
+                st.session_state["copilot_pending_autofill"] = extracted
+                st.rerun()
             except APIError as exc:
                 if exc.status_code == 413:
-                    st.error(f"Слишком длинный запрос: {exc}")
+                    st.error(f"Request is too long: {exc}")
                 else:
-                    st.error(f"Backend недоступен: {exc}")
+                    try:
+                        result = run_procurement_recommendation(
+                            request_text=request_text,
+                            filters=filters,
+                            data_source=st.session_state["copilot_source"],
+                            buyer_inn=profile["buyer_inn"],
+                            snapshot=get_copilot_snapshot(),
+                        )
+                        result = _fill_missing_extracted_fields(
+                            result,
+                            budget=budget,
+                            deadline=deadline_days,
+                        )
+                        st.session_state["copilot_result"] = result
+                        parsed = result.get("parsed_request", {})
+                        extracted = {
+                            "region": parsed.get("region"),
+                            "budget": parsed.get("budget"),
+                            "deadline": parsed.get("deadline"),
+                        }
+                        st.session_state["copilot_extracted_fields"] = extracted
+                        st.session_state["copilot_pending_autofill"] = extracted
+                        st.info("The backend is unavailable, so the local fallback engine was used for this recommendation.")
+                        st.rerun()
+                    except Exception as fallback_exc:
+                        st.error(f"Backend is unavailable: {exc}")
+                        st.error(f"The local fallback engine also failed: {fallback_exc}")
 
     result = st.session_state.get("copilot_result")
     if result:
         _render_copilot_result(result)
     else:
-        st.info("Сформулируй закупочную потребность и запусти recommendation.")
+        st.info("Describe the procurement need and run the recommendation.")
 
 
 def _render_copilot_result(result: dict) -> None:
@@ -206,7 +308,7 @@ def _render_copilot_result(result: dict) -> None:
     copilot = result["copilot"]
     parsed_items_df = pd.DataFrame(result.get("parsed_items", []))
 
-    st.markdown("### 1. Разобранная закупочная потребность")
+    st.markdown("### 1. Parsed procurement request")
     pr1, pr2, pr3 = st.columns(3)
     with pr1:
         st.write(f"Project type: {parsed.get('project_type') or '—'}")
@@ -251,7 +353,7 @@ def _render_copilot_result(result: dict) -> None:
             use_container_width=True,
         )
 
-    st.markdown("### 2. Рекомендованная стратегия")
+    st.markdown("### 2. Recommended strategy")
     s1, s2, s3, s4, s5, s6 = st.columns(6)
     s1.metric("Recommended strategy", str(summary.get("strategy_label") or summary.get("strategy", "—")))
     s2.metric("Selected suppliers", int(summary.get("selected_suppliers", 0) or 0))
@@ -261,15 +363,15 @@ def _render_copilot_result(result: dict) -> None:
     s6.metric("Confidence", confidence_badge(copilot.get("confidence_level", "")))
     st.caption(result.get("data_freshness_note", "live-data-ready / scheduled refresh"))
 
-    st.markdown("### 3. Кандидаты по каждой позиции")
+    st.markdown("### 3. Candidates by item")
     item_candidates = result.get("item_candidates", {})
     if item_candidates:
-        item_tabs = st.tabs([item["item_name"] for item in result.get("parsed_items", [])] or ["Позиции"])
+        item_tabs = st.tabs([item["item_name"] for item in result.get("parsed_items", [])] or ["Items"])
         for idx, item in enumerate(result.get("parsed_items", [])):
             with item_tabs[idx]:
                 candidates_df = pd.DataFrame(item_candidates.get(item["item_id"], []))
                 if candidates_df.empty:
-                    st.info("Нет подходящих офферов для этой позиции.")
+                    st.info("No suitable offers were found for this item.")
                     continue
                 candidates_df["material_properties"] = candidates_df["material_properties"].map(
                     material_properties_text
@@ -303,7 +405,7 @@ def _render_copilot_result(result: dict) -> None:
                     use_container_width=True,
                 )
 
-    st.markdown("### 4. План закупки")
+    st.markdown("### 4. Procurement plan")
     plan_df = pd.DataFrame(plan.get("allocations", []))
     if not plan_df.empty:
         plan_df["material_properties"] = plan_df["material_properties"].map(material_properties_text)
@@ -341,7 +443,7 @@ def _render_copilot_result(result: dict) -> None:
             use_container_width=True,
         )
     else:
-        st.info("План закупки пока не удалось построить.")
+        st.info("The procurement plan could not be built yet.")
 
     st.markdown("### 5. Copilot explanation")
     for title, body in copilot.get("sections", {}).items():
@@ -362,11 +464,11 @@ def _render_strategy_compare_tab() -> None:
     result = st.session_state.get("copilot_result")
     raw_table = result.get("strategy_table") if result else None
     if raw_table is None or (isinstance(raw_table, list) and not raw_table):
-        st.info("Сначала запусти recommendation на вкладке Procurement Copilot.")
+        st.info("Run a recommendation in the Procurement Copilot tab first.")
         return
     strategy_table = pd.DataFrame(raw_table) if isinstance(raw_table, list) else raw_table.copy()
     if strategy_table.empty:
-        st.info("Сначала запусти recommendation на вкладке Procurement Copilot.")
+        st.info("Run a recommendation in the Procurement Copilot tab first.")
         return
     strategy_table["recommended"] = strategy_table["strategy"] == result["recommended_strategy_row"].get("strategy")
     strategy_table["split_strategy_used"] = strategy_table["split_strategy_used"].map(format_bool_flag)
@@ -400,13 +502,13 @@ def _render_strategy_compare_tab() -> None:
         ),
         use_container_width=True,
     )
-    st.caption("Основной интерфейс сравнивает закупочные стратегии, а не технические модели ранжирования.")
+    st.caption("This comparison focuses on procurement strategies rather than raw ranking models.")
 
 
 def _render_offers_tab(user_mode: str) -> None:
     offers_view = normalize_offers_for_ui(get_copilot_snapshot())
     if offers_view.empty:
-        st.info("Для выбранного data source пока нет офферов.")
+        st.info("No offers are available for the selected data source yet.")
         return
     offers_view = offers_view.copy()
     offers_view["is_active_view"] = offers_view.apply(
@@ -518,13 +620,13 @@ def _render_workspace_tab(user: dict, profile: dict, user_mode: str) -> None:
                         status="saved",
                     )
                 except APIError as exc:
-                    st.error(f"Не удалось сохранить: {exc}")
+                    st.error(f"Could not save the recommendation: {exc}")
                 else:
                     st.success("Current recommendation saved.")
         try:
             buyer_history = pd.DataFrame(api_client.list_requests(user_id=user["id"]))
         except APIError as exc:
-            st.error(f"Backend недоступен: {exc}")
+            st.error(f"Backend is unavailable: {exc}")
             return
         if not buyer_history.empty:
             st.markdown("### Saved buyer requests")
@@ -546,7 +648,7 @@ def _render_workspace_tab(user: dict, profile: dict, user_mode: str) -> None:
                     try:
                         api_client.update_request_status(int(selected_id), "archived")
                     except APIError as exc:
-                        st.error(f"Не удалось архивировать: {exc}")
+                        st.error(f"Could not archive the request: {exc}")
                     else:
                         st.success("Request archived.")
                         st.rerun()
@@ -556,7 +658,7 @@ def _render_workspace_tab(user: dict, profile: dict, user_mode: str) -> None:
         try:
             supplier_view = pd.DataFrame(api_client.list_user_offers(user_id=user["id"]))
         except APIError as exc:
-            st.error(f"Backend недоступен: {exc}")
+            st.error(f"Backend is unavailable: {exc}")
             return
         if supplier_inn and not supplier_view.empty:
             supplier_view = supplier_view[
@@ -564,7 +666,7 @@ def _render_workspace_tab(user: dict, profile: dict, user_mode: str) -> None:
             ].copy()
         st.markdown("### My supplier offers")
         if supplier_view.empty:
-            st.info("Нет офферов для текущего supplier profile.")
+            st.info("No offers found for the current supplier profile.")
             return
         st.dataframe(
             supplier_view[["id", "offer_title", "category", "price_per_unit", "lead_days", "is_active"]].rename(
@@ -573,29 +675,29 @@ def _render_workspace_tab(user: dict, profile: dict, user_mode: str) -> None:
             use_container_width=True,
         )
         offer_id = st.selectbox(
-            "Управление оффером",
+            "Manage offer",
             supplier_view["id"].tolist(),
             format_func=lambda offer_id: f"{supplier_view[supplier_view['id'] == offer_id].iloc[0]['offer_title']}",
         )
         current_active = bool(supplier_view[supplier_view["id"] == offer_id].iloc[0]["is_active"])
         c1, c2 = st.columns(2)
         with c1:
-            if st.button("Деактивировать", use_container_width=True, disabled=not current_active):
+            if st.button("Deactivate", use_container_width=True, disabled=not current_active):
                 try:
                     api_client.set_offer_active(int(offer_id), False)
                 except APIError as exc:
-                    st.error(f"Не удалось деактивировать: {exc}")
+                    st.error(f"Could not deactivate the offer: {exc}")
                 else:
-                    st.success("Оффер деактивирован.")
+                    st.success("Offer deactivated.")
                     st.rerun()
         with c2:
-            if st.button("Активировать", use_container_width=True, disabled=current_active):
+            if st.button("Activate", use_container_width=True, disabled=current_active):
                 try:
                     api_client.set_offer_active(int(offer_id), True)
                 except APIError as exc:
-                    st.error(f"Не удалось активировать: {exc}")
+                    st.error(f"Could not activate the offer: {exc}")
                 else:
-                    st.success("Оффер активирован.")
+                    st.success("Offer activated.")
                     st.rerun()
         return
     if user_mode == "Admin":
@@ -612,7 +714,7 @@ def _render_workspace_tab(user: dict, profile: dict, user_mode: str) -> None:
         try:
             runs = pd.DataFrame(api_client.ingestion_runs(limit=20))
         except APIError as exc:
-            st.error(f"Backend недоступен: {exc}")
+            st.error(f"Backend is unavailable: {exc}")
             runs = pd.DataFrame()
         st.dataframe(runs, use_container_width=True)
         a1, a2, a3 = st.columns(3)
@@ -663,7 +765,7 @@ def _render_ingestion_tab() -> None:
     try:
         runs = pd.DataFrame(api_client.ingestion_runs(limit=20))
     except APIError as exc:
-        st.error(f"Backend недоступен: {exc}")
+        st.error(f"Backend is unavailable: {exc}")
         runs = pd.DataFrame()
     st.dataframe(runs, use_container_width=True)
 
@@ -672,19 +774,19 @@ def _render_metrics_tab() -> None:
     try:
         metrics_df = pd.DataFrame(api_client.copilot_metrics())
     except APIError as exc:
-        st.error(f"Backend недоступен: {exc}")
+        st.error(f"Backend is unavailable: {exc}")
         metrics_df = pd.DataFrame()
     model_labels = {
-        "text_bm25": "По смысловому совпадению с запросом",
-        "text_tfidf": "По ключевым словам и описанию",
-        "collaborative_nmf": "По похожим закупкам других заказчиков",
-        "hybrid": "Смешанный подбор: текст + история",
-        "popular_baseline": "Популярные поставщики",
+        "text_bm25": "Semantic text match",
+        "text_tfidf": "Keyword and description match",
+        "collaborative_nmf": "Similar buyer history",
+        "hybrid": "Mixed ranking: text plus history",
+        "popular_baseline": "Popular suppliers",
     }
     metrics_view = metrics_df.copy()
     if "model" in metrics_view.columns:
         metrics_view["model"] = metrics_view["model"].map(lambda value: model_labels.get(str(value), str(value)))
     st.dataframe(metrics_view, use_container_width=True)
     st.markdown("### Interpretation")
-    st.write("Основной продуктовый сценарий строится вокруг закупочных стратегий, а не вокруг названий моделей.")
-    st.write("Этот раздел оставлен как справочный слой для курса и архитектурного объяснения.")
+    st.write("The main product experience is centered on procurement strategies, not model names.")
+    st.write("This section remains as a reference layer for the course and the architecture explanation.")

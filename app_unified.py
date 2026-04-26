@@ -13,6 +13,7 @@ from b2b.api_client import APIError
 from b2b.config import CFG
 from b2b.logging_setup import configure_logging
 from b2b.operational_db import init_operational_db
+from b2b.runtime_assets import ensure_packaged_data_unpacked
 from b2b.service_db import init_service_db
 from b2b.settings import get_settings
 from b2b.ui import (
@@ -34,6 +35,7 @@ from b2b.ui_components import inject_css, stat_pills
 
 configure_logging(service="b2b-streamlit")
 logger = logging.getLogger(__name__)
+ensure_packaged_data_unpacked(datasets=("processed",))
 
 
 st.set_page_config(
@@ -81,7 +83,7 @@ with st.sidebar:
     except APIError:
         offers_count = 0
         requests_count = 0
-    stat_pills(f"{offers_count} офферов", f"{requests_count} запросов")
+    stat_pills(f"{offers_count} offers", f"{requests_count} requests")
 
 
     pages = ["Copilot Workspace", "Marketplace", "AI Strategy", "Model Lab", "Profile"]
@@ -90,9 +92,9 @@ with st.sidebar:
         pages.insert(2, "Upload Catalog")
     if is_buyer(current_user["role"]):
         pages.insert(1, "My Requests")
-    page = st.radio("Раздел", pages)
+    page = st.radio("Section", pages)
     if AUTH_ENABLED:
-        if st.button("Выйти", use_container_width=True):
+        if st.button("Sign out", use_container_width=True):
             st.session_state["user_id"] = None
             st.rerun()
 

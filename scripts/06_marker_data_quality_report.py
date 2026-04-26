@@ -14,6 +14,7 @@ import pandas as pd
 
 from b2b.build_interactions import matrix_density
 from b2b.config import CFG
+from b2b.runtime_assets import ensure_packaged_data_unpacked, load_marker_history
 
 
 def markdown_table(df: pd.DataFrame, max_rows: int = 20) -> str:
@@ -90,14 +91,11 @@ def save_text_lengths_plot(purchases: pd.DataFrame) -> pd.Series:
 
 
 def main() -> None:
+    ensure_packaged_data_unpacked(datasets=("processed",))
     if not CFG.marker_purchases_parquet.exists() and not CFG.marker_purchases_csv.exists():
         raise FileNotFoundError("Run scripts/05_prepare_marker_data.py first.")
 
-    purchases = (
-        pd.read_parquet(CFG.marker_purchases_parquet)
-        if CFG.marker_purchases_parquet.exists()
-        else pd.read_csv(CFG.marker_purchases_csv)
-    )
+    purchases = load_marker_history()
     interactions = pd.read_csv(CFG.marker_interactions_csv)
     purchases["purchase_date"] = pd.to_datetime(purchases["purchase_date"], errors="coerce")
 

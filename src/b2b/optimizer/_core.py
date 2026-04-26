@@ -31,7 +31,7 @@ MODEL_LOGISTICS_MARKUP = 1.0
 class ProcurementOptimizer:
     def __init__(
         self,
-        max_supplier_share: float = 0.80,
+        max_supplier_share: float = 1.0,
         logistics_weight: float = 0.30,
     ):
         self.max_supplier_share = max_supplier_share
@@ -364,6 +364,7 @@ class ProcurementOptimizer:
         max_lead_days = request.get("max_lead_days")
         priorities = {str(x).strip().lower() for x in request.get("priorities", []) if str(x).strip()}
         strategy_mode = str(request.get("strategy_mode") or "balanced").strip().lower()
+        supplier_share_cap = 0.65 if strategy_mode == "split_strategy" else float(self.max_supplier_share)
 
         prof = offers.copy()
         prof["supplier_inn"] = prof["supplier_inn"].astype(str)
@@ -448,11 +449,12 @@ class ProcurementOptimizer:
         b_rows = np.array([-q_min * demand])
 
         supplier_groups = prof.groupby("supplier_inn").indices
-        for _supplier_inn, idxs in supplier_groups.items():
-            row = np.zeros(n)
-            row[list(idxs)] = 1.0
-            a_rows.append(row)
-            b_rows = np.append(b_rows, self.max_supplier_share * demand)
+        if supplier_share_cap < 0.999999:
+            for _supplier_inn, idxs in supplier_groups.items():
+                row = np.zeros(n)
+                row[list(idxs)] = 1.0
+                a_rows.append(row)
+                b_rows = np.append(b_rows, supplier_share_cap * demand)
 
         if critical_share > 0:
             high_quality_mask = (prof["quality_score"] >= HIGH_QUALITY_THRESHOLD).astype(float).values

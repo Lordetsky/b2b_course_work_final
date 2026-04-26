@@ -71,7 +71,7 @@ def optimize_procurement_strategy(
         return {"error": "No ranked suppliers available for optimization."}
 
     optimizer = ProcurementOptimizer(
-        max_supplier_share=0.80 if allow_split else 1.0,
+        max_supplier_share=1.0,
         logistics_weight=0.30,
     )
     request = dict(parsed_request or {})

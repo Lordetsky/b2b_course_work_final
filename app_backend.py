@@ -58,6 +58,7 @@ from b2b.live_demo import summarize_live_data_source
 from b2b.logging_setup import bind_context, configure_logging, reset_context
 from b2b.procurement_copilot import ProcurementStrategyEngine
 from b2b.retrieval_service import build_source_snapshot
+from b2b.runtime_assets import ensure_packaged_data_unpacked
 from b2b.service_db import (
     authenticate_user,
     create_request,
@@ -122,6 +123,8 @@ except ImportError:
 _settings = get_settings()
 _ADMIN_API_KEY = _settings.admin_api_key
 _API_KEY = _settings.api_key
+
+ensure_packaged_data_unpacked(datasets=("processed",))
 
 _VALID_ENV_NAMES = {"demo", "development", "production"}
 if _settings.env not in _VALID_ENV_NAMES:
@@ -219,6 +222,10 @@ class LiveQueryRequest(BaseModel):
     top_k: int = Field(default=10, ge=1, le=100, description="Кол-во поставщиков в результате")
     matching_mode: str = Field(default="mixed", description="Режим подбора: semantic / keyword / history / mixed / popular")
     allow_split: bool = Field(default=True, description="Разрешить split-strategy")
+    category: str | None = Field(default=None, max_length=120, description="Optional category filter")
+    region: str | None = Field(default=None, max_length=120, description="Optional delivery region filter")
+    budget: float | None = Field(default=None, ge=0, description="Optional budget override")
+    deadline_days: float | None = Field(default=None, ge=0, description="Optional deadline override in days")
 
 
 class SupplierOfferOut(BaseModel):
@@ -394,13 +401,17 @@ def active_supplier_offers(
 def query_live(request: LiveQueryRequest, _api_key: str = Depends(_verify_api_key)):
 
     filters: dict = {
-        "strategy": request.strategy,
+        "priority": request.strategy,
         "matching_mode": request.matching_mode,
         "top_k": request.top_k,
-        "allow_split": request.allow_split,
+        "allow_split_strategy": request.allow_split,
+        "category": request.category,
+        "region": request.region,
+        "budget": request.budget,
+        "deadline_days": request.deadline_days,
     }
     try:
-        parsed = parse_complex_procurement_request(request.query)
+        parsed = parse_complex_procurement_request(request.query, filters)
         result = run_procurement_recommendation(
             request_text=request.query,
             filters=filters,
@@ -424,7 +435,7 @@ def search_suppliers(
 ):
     parsed = {"raw_query": query, "query": query}
     candidates = retrieve_supplier_offers(parsed, data_source=data_source, top_k=top_k)
-    return {"query": query, "count": len(candidates), "candidates": candidates}
+    return _json_safe({"query": query, "count": len(candidates), "candidates": candidates})
 
 
 class OptimizeRequest(BaseModel):
@@ -656,10 +667,10 @@ def strategy_recommend(payload: StrategyRecommendRequest, _api_key: str = Depend
     )
     import pandas as pd
     if "candidates" in result and isinstance(result["candidates"], pd.DataFrame):
-        result["candidates"] = result["candidates"].to_dict("records")
+        result["candidates"] = _df_to_json_safe(result["candidates"])
     if "strategy_variants" in result and isinstance(result["strategy_variants"], pd.DataFrame):
-        result["strategy_variants"] = result["strategy_variants"].to_dict("records")
-    return result
+        result["strategy_variants"] = _df_to_json_safe(result["strategy_variants"])
+    return _json_safe(result)
 
 
 @app.get("/api/marketplace/offers", tags=["Marketplace"])
@@ -673,15 +684,19 @@ def marketplace_offers(active_only: bool | None = None, _api_key: str = Depends(
 
 
 def _json_safe(obj: Any) -> Any:
+    import math as _math
     import numpy as _np
     import pandas as _pd
 
     if isinstance(obj, _pd.DataFrame):
         return _df_to_json_safe(obj)
+    if isinstance(obj, float):
+        return None if _math.isnan(obj) or _math.isinf(obj) else obj
     if isinstance(obj, _np.integer):
         return int(obj)
     if isinstance(obj, _np.floating):
-        return float(obj)
+        value = float(obj)
+        return None if _math.isnan(value) or _math.isinf(value) else value
     if isinstance(obj, (_np.bool_, bool)):
         return bool(obj)
     if isinstance(obj, _np.ndarray):
