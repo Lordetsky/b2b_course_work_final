@@ -38,7 +38,6 @@ COPY --from=builder /install /usr/local
 
 COPY --chown=app:app src/ src/
 COPY --chown=app:app app_backend.py ./
-COPY --chown=app:app data/raw/reference data/raw/reference
 
 RUN mkdir -p /app/data/processed /app/logs && \
     chown -R app:app /app/data /app/logs
