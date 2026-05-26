@@ -1,0 +1,100 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "b2b-procurement-copilot"
+version = "1.0.0"
+description = "B2B Procurement Copilot — рекомендательная система для закупок строительных материалов"
+requires-python = ">=3.11"
+
+dependencies = [
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "openpyxl>=3.1",
+    "scikit-learn>=1.4",
+    "scipy>=1.11",
+    "joblib>=1.3",
+    "pyarrow>=14.0",
+]
+
+[project.optional-dependencies]
+ml = [
+    "sentence-transformers",
+]
+web = [
+    "streamlit",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart",
+    "prometheus-fastapi-instrumentator>=7.0",
+    "httpx>=0.27",
+]
+viz = [
+    "matplotlib>=3.7",
+    "Pillow>=10.0",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "types-requests",
+]
+all = ["b2b-procurement-copilot[ml,web,viz,dev]"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "src"]
+addopts = "-ra --strict-markers"
+
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["src/b2b"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = [".venv", "data", "logs", "reports"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "C4", "UP", "BLE"]
+ignore = [
+    "E501",
+    "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["BLE001"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_return_any = false
+no_implicit_optional = true
+disallow_untyped_defs = false
+check_untyped_defs = true
+files = ["src/b2b"]
+
+
+[tool.uv]
+package = true
+dev-dependencies = []
+
